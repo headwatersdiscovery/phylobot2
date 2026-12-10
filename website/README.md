@@ -19,21 +19,21 @@ It shows before it tells: a visitor should understand what PhyloBot does from th
 screens without reading a paragraph.
 
 1. **Title**: the app's own title (logo, taglines) over the falling structures, filling the
-   first screen, with Quick Start, the tutorial and GitHub. The skin menu sits in the corner.
+   first screen, with Quick Start and GitHub, and the tutorial video under them (see below).
+   The skin menu sits in the corner.
 2. **From Sequences to Ancestors**: the pipeline, played. An invented family of
    106 sequences goes through the five steps (sequences, alignment, tree, ancestors,
    paths). Every sequence is a row, most a hair tall, with six enlarged as under a lens so
    their residues can be read: a first-time visitor should see that real families are
    large. It plays once it scrolls into view, and each step is a button. This is the
    page's one piece of motion.
-3. **Tutorial video** (once it exists; see below).
-4. **A Look Inside**: screenshots of the viewers and of an ancestral library, each with
+3. **A Look Inside**: screenshots of the viewers and of an ancestral library, each with
    two or three sentences and a caption.
-5. **Why Reconstruct Ancestors**: the three audiences.
-6. **Built to Be Checked**: four short claims; the About page's full text and the feature
+4. **Why Reconstruct Ancestors**: the three audiences.
+5. **Built to Be Checked**: four short claims; the About page's full text and the feature
    comparison table are folded underneath for whoever wants them.
-7. **Quick Start** and **Developers**: the two command snippets.
-8. **How to Cite**, **Included Methods**, **Substitution Models**, **Related Work**: the
+6. **Quick Start** and **Developers**: the two command snippets.
+7. **How to Cite**, **Included Methods**, **Substitution Models**, **Related Work**: the
    long lists are folded to a heading and the names in them; a link to anything inside one
    opens it, and "Show every citation" opens them all.
 
@@ -56,10 +56,9 @@ No colour is the page's own, so every skin in the menu still dresses it.
 
 ## Adding the tutorial video
 
-Paste the video's YouTube ID into `site.toml` (`[tutorial] youtube_id`) and rebuild. The
-page gains a "Watch the Tutorial" section after the pipeline, a button in the title, and a
-link among the section links; while the ID is empty it has none of them. To see the layout
-before the video exists:
+The video's YouTube ID is in `site.toml` (`[tutorial] youtube_id`); change it and rebuild.
+The video sits in the title, under Quick Start and GitHub, with a link among the section
+links; while the ID is empty the page has neither. To preview another video:
 
 ```
 make website-serve ARGS="--youtube-id XXXXXXXXXXX"

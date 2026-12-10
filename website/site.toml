@@ -14,10 +14,9 @@ default_skin = "dark"
 
 [tutorial]
 # The tutorial video. Paste the YouTube ID (the eleven characters after "v=" in the video's
-# address) and rebuild: the page gains a "Watch the Tutorial" section after the pipeline, a
-# button in the title and a link among the section links. While this is empty the page has
-# none of them.
-youtube_id = ""
+# address) and rebuild: the title gains the video under its buttons, and the section links
+# a link to it. While this is empty the page has neither.
+youtube_id = "4bpnDrxL1Hc"
 title = "Watch the Tutorial"
 # One line under the heading: what the video covers and how long it runs. Optional.
 blurb = ""

@@ -53,7 +53,6 @@ html { scroll-padding-top: 4.5rem; scroll-behavior: smooth; }
 .website .title-page .actions .quiet { font-weight: 600; text-decoration: none; }
 .website .title-page .actions .quiet::after { content: " \2192"; }
 .website .title-page .actions .quiet:hover { text-decoration: underline; }
-.website .head-action .play { font-size: .8em; }
 .scroll-cue { align-self: center; display: flex; flex-direction: column; align-items: center; gap: .45rem; padding: 1.5rem 1rem 1.6rem;
               font-size: .72rem; letter-spacing: .16em; text-transform: uppercase; text-decoration: none; opacity: .55; }
 :root[data-skin] .website .scroll-cue { color: inherit; }
@@ -162,7 +161,14 @@ html { scroll-padding-top: 4.5rem; scroll-behavior: smooth; }
 .tools a { margin-left: auto; font: inherit; }
 
 /* ---- the tutorial video: a 16:9 place that never moves the page when the player arrives ---- */
-.band.tutorial { padding-bottom: 0; }
+/* Under the title, as wide as its text. The title alone fills the first screen (less the hero's
+   top padding and --peek), so the first view is the logo and words, with only the video's top
+   edge showing at the fold to say there is one. */
+.website .title-page { --peek: 4.5rem; --above: 3rem; --gap: 3rem; }  /* --gap: at least this under the buttons */
+:root[data-skin] .website .title-page:has(> .tutorial) .title {
+  margin: 0; justify-content: center; min-height: calc(min(100svh, 60rem) - var(--above) - var(--peek) - var(--gap)); }
+.website .title-page > .tutorial { align-self: center; width: min(100%, 44rem); margin-top: var(--gap); scroll-margin-top: 4rem; }
+.website .title-page .video-blurb { margin: .7rem 0 0; text-align: center; font-size: .9rem; opacity: .75; }
 .video { aspect-ratio: 16 / 9; max-width: 100%; border-radius: 12px; overflow: hidden; background: #10141c;
          border: 1px solid var(--hair); box-shadow: 0 1px 2px rgba(15, 25, 45, .08), 0 34px 70px -34px rgba(15, 25, 45, .55); }
 .video iframe { display: block; width: 100%; height: 100%; border: 0; }
@@ -275,6 +281,7 @@ dialog.zoom::backdrop { background: rgba(8, 12, 20, .72); }
   .website .about table.comparison :is(th, td) { min-width: 4.2rem; }
   .site-skin { position: static; display: flex; justify-content: flex-end; padding: .6rem 1rem 0; }
   .website .title-page.hero { padding-top: 1rem; min-height: calc(100svh - 3rem); }
+  .website .title-page { --above: 4rem; }  /* the skin menu above, then the hero's padding */
 }
 
 /* ---- one skin at a time ---- */

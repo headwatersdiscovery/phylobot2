@@ -69,11 +69,26 @@
         <p class="intro audience">For protein engineers and evolutionary biologists</p>
         <p class="actions">
           <a class="button" href="#quick-start">Quick Start</a>
-          {% if tutorial %}<a class="head-action" href="#tutorial"><span class="play" aria-hidden="true">▶</span> {{ tutorial.title }}</a>{% endif %}
           <a class="quiet" href="{{ site.repository }}">GitHub</a>
         </p>
         <p class="retro-only retro-counter" data-visits hidden>You have visited this homepage<span class="digits">000001</span>times!</p>
       </div>
+      {% if tutorial %}
+      {# Nothing comes from YouTube until the reader presses play (website.js swaps the player in); #}
+      {# without scripts the panel is a link to the video. Outside the title, so the title alone #}
+      {# fills the first screen and only the video's top edge shows above the fold. #}
+      <div class="tutorial" id="tutorial">
+        <div class="video" data-video="{{ tutorial.youtube_id }}" data-title="{{ tutorial.title }}">
+          <a class="video-poster" href="https://www.youtube.com/watch?v={{ tutorial.youtube_id }}"
+             {% if tutorial.poster %}style="background-image: url('static/{{ tutorial.poster }}')"{% endif %}>
+            <span class="video-play" aria-hidden="true"></span>
+            <span class="visually-hidden">Play the video: {{ tutorial.title }}</span>
+            <span class="video-note">Plays from YouTube</span>
+          </a>
+        </div>
+        {% if tutorial.blurb %}<p class="video-blurb">{{ tutorial.blurb }}</p>{% endif %}
+      </div>
+      {% endif %}
       <aside class="retro-only retro-helper" data-retro-helper aria-label="Helper">
         <div class="bubble">
           <p>It looks like you're reconstructing an ancestor! Would you like help?</p>
@@ -112,27 +127,6 @@
           <a href="#methods">every citation</a></p>
       </div>
     </section>
-
-    {% if tutorial %}
-    {# Nothing comes from YouTube until the reader presses play (website.js swaps the player in); #}
-    {# without scripts the panel is a link to the video. #}
-    <section class="band tutorial" id="tutorial">
-      <div class="wrap narrow">
-        <div class="band-head">
-          <h2>{{ tutorial.title }}</h2>
-          {% if tutorial.blurb %}<p>{{ tutorial.blurb }}</p>{% endif %}
-        </div>
-        <div class="video" data-video="{{ tutorial.youtube_id }}" data-title="{{ tutorial.title }}">
-          <a class="video-poster" href="https://www.youtube.com/watch?v={{ tutorial.youtube_id }}"
-             {% if tutorial.poster %}style="background-image: url('static/{{ tutorial.poster }}')"{% endif %}>
-            <span class="video-play" aria-hidden="true"></span>
-            <span class="visually-hidden">Play the video: {{ tutorial.title }}</span>
-            <span class="video-note">Plays from YouTube</span>
-          </a>
-        </div>
-      </div>
-    </section>
-    {% endif %}
 
     {% if shots %}
     <section class="band tour" id="tour">

@@ -341,9 +341,13 @@
     const poster = event.target.closest(".video-poster");
     const video = poster && poster.closest("[data-video]");
     if (!video || !/^[A-Za-z0-9_-]{11}$/.test(video.dataset.video)) return;
+    // YouTube refuses to play an embed that cannot say where it is (error 153), and a page
+    // opened from disk has no address to say: there the link opens the video on YouTube.
+    if (!/^https?:$/.test(location.protocol)) return;
     event.preventDefault();
     const frame = document.createElement("iframe");
-    frame.src = "https://www.youtube-nocookie.com/embed/" + video.dataset.video + "?autoplay=1&rel=0";
+    frame.src = "https://www.youtube-nocookie.com/embed/" + video.dataset.video + "?autoplay=1&rel=0" +
+      "&origin=" + encodeURIComponent(location.origin);
     frame.title = video.dataset.title || "Tutorial video";
     frame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
     frame.allowFullscreen = true;

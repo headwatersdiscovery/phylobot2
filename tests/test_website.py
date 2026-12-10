@@ -169,17 +169,19 @@ def test_the_site_is_self_contained(site: Path) -> None:
 
 
 def test_the_tutorial_video_has_a_place_once_it_exists(builder: ModuleType, tmp_path: Path) -> None:
-    # site.toml as committed has no video, so the page says nothing of one.
-    assert builder.read_config()["tutorial"] is None
-    without = builder.render(builder.read_config())
+    # Without an ID the page says nothing of a video.
+    without = builder.render(builder.read_config(youtube_id=""))
+    assert builder.read_config(youtube_id="")["tutorial"] is None
     assert 'id="tutorial"' not in without and "youtube" not in without.lower()
-    # With an ID: a section under the title, a button beside Quick Start, a contents entry.
+    # With one: under the title's buttons, before the pipeline, and a contents entry.
     config = builder.read_config(youtube_id="abcDEF_-123")
     page = builder.render(config)
     assert (
-        page.index('class="slogan"') < page.index('id="tutorial"') < page.index('id="quick-start"')
+        page.index('href="#quick-start">Quick Start')
+        < page.index('id="tutorial"')
+        < page.index('id="how"')
     )
-    assert page.count('href="#tutorial"') == 2  # the title's button and the section links
+    assert page.count('href="#tutorial"') == 1  # the section links
     assert 'data-video="abcDEF_-123"' in page
     # Until the reader presses play it is a link, not a player: nothing comes from YouTube.
     assert 'href="https://www.youtube.com/watch?v=abcDEF_-123"' in page
