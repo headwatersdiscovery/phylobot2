@@ -19,7 +19,7 @@ RENAME = "rename"  # resolve a name clash by renaming the later copies
 FIRST = "first"  # ... or by keeping only the first file's copy
 DUPLICATE_CHOICES = (RENAME, FIRST)
 MAX_SEQUENCE_FILES = 20
-PASTED = "your pasted sequences"  # the source name of step 2's text
+PASTED = "your pasted sequences"  # the source name of the Sequences step's text
 GAP = re.compile(r"[-.]")
 
 

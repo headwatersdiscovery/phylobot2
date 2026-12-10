@@ -8,9 +8,14 @@ kept. OUTDIR gets:
 
   codeml.tsv      one row per model: lnL, parameters, kappa, tree length, the dN/dS
                   estimates, and every start's lnL
-  selection.tsv   likelihood-ratio tests of positive selection (M1a vs M2a, M7 vs M8),
-                  for the pairs that ran
-  beb.tsv         Bayes empirical Bayes sites of M2a and M8 (posterior P(dN/dS > 1))
+  selection.tsv   likelihood-ratio tests of positive selection (M1a vs M2a, M7 vs M8,
+                  M8a vs M8), for the pairs that ran: statistic, df, p-value (and for
+                  M8a vs M8, on a boundary, the 50:50 mixture's p-value)
+  beb.tsv         Bayes empirical Bayes sites of M2a and M8 (posterior P(dN/dS > 1)),
+                  as codeml's mlc lists them (P > 0.5)
+  sites.tsv       every codon column under every site model with more than one class
+                  (from rst): posterior mean dN/dS, P(dN/dS > 1), and whether by Bayes
+                  (BEB: M2a, M8) or naive (NEB) empirical Bayes
   <model>/        ancestors.fasta, ancestors.cds.fasta, ancestors_pp.tsv,
                   ancestors_posteriors.tsv, ancestors_codon_pp.tsv,
                   ancestors_codon_posteriors.tsv: as for IQ-TREE's
@@ -53,7 +58,7 @@ def export(
         raise ValueError(f"no codeml runs in {runs_dir}")
     outdir.mkdir(parents=True, exist_ok=True)
     ours = asr_tree.read_text().strip()
-    rows, lnl, beb = [], {}, []
+    rows, lnl, beb, sites = [], {}, [], []
     for key in [m.key for m in codeml.SITE_MODELS if m.key in runs]:
         start, fit, mlc = max(runs[key], key=lambda run: run[1].lnl)
         model = codeml.MODELS[key]
@@ -64,7 +69,12 @@ def export(
         beb += [
             [key, str(s), r, f"{p:.3f}", f"{m:.3f}", f"{e:.3f}"] for s, r, p, m, e in fit.beb or []
         ]
-        reconstruction = codeml.parse_rst(mlc.with_suffix(".rst").read_text())
+        rst = mlc.with_suffix(".rst").read_text()
+        sites += [
+            [key, str(s.site), s.residue, s.method, f"{s.mean_omega:.3f}", f"{s.p_positive:.4f}"]
+            for s in codeml.parse_site_omegas(rst, fit.omegas)
+        ]
+        reconstruction = codeml.parse_rst(rst)
         write_ancestors(ours, reconstruction, code, outdir / key)
         if key == codeml.FREE_RATIOS:
             branches = codeml.parse_branches(mlc.read_text())
@@ -73,10 +83,16 @@ def export(
                 ["model", "log_likelihood", "free_parameters", "kappa", "tree_length",
                  "estimates", "starts"], rows)  # fmt: skip
     tests = [
-        [f"{t.null} vs {t.alternative}", f"{t.statistic:.4f}", "2", f"{t.p_value:.4g}"]
+        [f"{t.null} vs {t.alternative}", f"{t.statistic:.4f}", str(t.df), f"{t.p_value:.4g}",
+         "" if t.p_mixture is None else f"{t.p_mixture:.4g}"]
         for t in codeml.likelihood_ratio_tests(lnl)
-    ]
-    write_table(outdir / "selection.tsv", ["test", "statistic", "df", "p_value"], tests)
+    ]  # fmt: skip
+    write_table(outdir / "selection.tsv", ["test", "statistic", "df", "p_value", "p_mixture"],
+                tests)  # fmt: skip
+    write_table(
+        outdir / "sites.tsv",
+        ["model", "site", "residue", "method", "mean_omega", "p_positive"], sites,
+    )  # fmt: skip
     write_table(
         outdir / "beb.tsv", ["model", "site", "residue", "p_positive", "mean_omega", "se"], beb
     )

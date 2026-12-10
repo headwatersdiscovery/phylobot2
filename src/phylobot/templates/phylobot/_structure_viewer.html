@@ -11,7 +11,9 @@
     <ol>
       <li><a href="#choose">Select Ancestor</a></li>
       <li><a href="#view">Structure{{ panels|length|pluralize }}</a></li>
-      {% if panels %}<li><a href="#strip">Sequence on the Structure{{ panels|length|pluralize }}</a></li>{% endif %}
+      {% if panels %}<li><a href="#strip">Sequence on the Structure{{ panels|length|pluralize }}</a></li>
+      <li><a href="#summary">Summary of Sites on Structure</a></li>{% endif %}
+      {% if any_doubt %}<li><a href="#uncertain">Uncertain Sites That Matter</a></li>{% endif %}
       {% if second and panels %}<li><a href="#changes">Changes</a></li>{% endif %}
       <li><a href="#structures">Attached Structures</a></li>
     </ol>
@@ -158,6 +160,10 @@
         <span class="hint">Drag to rotate, scroll to zoom, right-drag (or Ctrl-drag) to move. Click a residue to
           find it in the sequence below{% if several %} and in the other panels{% endif %}.</span>
       </p>
+      <p class="structure-export"><span>Open in PyMOL or ChimeraX:</span>
+        {% for p in panels %}{% if not p.error %}<a href="{% url 'structure_export' job.id %}?{{ view_query }}&amp;panel={{ p.index }}" download>{% include "phylobot/_icon.html" with name="download" size=14 %} {% if several %}panel {{ p.number }}{% else %}{{ p.painted.label }} on {{ p.structure.label }}{% endif %} (ZIP)</a>
+        {% endif %}{% endfor %}
+        <button type="button" class="help-dot" popovertarget="help-structure-export" aria-label="About the download">?</button><span class="help-popover" popover id="help-structure-export"><strong>Take a Panel to PyMOL or ChimeraX</strong><span><span>A ZIP of the structure file and a script for each program (<code>phylobot.pml</code>, <code>phylobot.cxc</code>) that colours it as this panel does, labels the marked sites, and names selections in the structure's own residue numbers: <code>pb_changes</code>, <code>pb_differs</code>, <code>pb_uncertain</code> (probability below 0.8), <code>pb_uncertain_matters</code> (those in the core, at an interface or beside a ligand), <code>pb_near_ligand</code>, <code>pb_absent</code> and <code>pb_unmapped</code>.</span><span><code>sites.tsv</code> lists every residue with its alignment column and the sequences' states and probabilities there; for ChimeraX, <code>phylobot.defattr</code> holds each residue's probability as an attribute to colour by.</span></span></span></p>
       <p class="structure-picked" data-structure-picked aria-live="polite"></p>
 
       {% if fit_rows|length > 1 %}
@@ -182,25 +188,120 @@
 
     {% if panels %}
     <details class="viewer-section" id="strip" open>
-      <summary><h2>Sequence on the Structure{{ panels|length|pluralize }}</h2></summary>
-      <p class="hint">Each panel's chain, residue by residue: the structure's own residue, then
-        {{ first.label }}{% if second %}, then {{ second.label }}{% endif %}, in the colours above.
-        Click a residue to go to it in 3D.</p>
+      <summary><h2>Sequence on the Structure{{ panels|length|pluralize }}</h2> <button type="button" class="help-dot" popovertarget="help-structure-sequence" aria-label="About Sequence on the Structure">?</button><span class="help-popover" popover id="help-structure-sequence"><strong>Sequence on the Structure</strong><span><span>Each panel's chain, residue by residue: the structure's own residue, then {{ first.label }}{% if second %}, then {{ second.label }}{% endif %}, in the colours above. Click a residue to go to it in 3D.</span><span>Above them, from the structure itself: <b>Helix / strand</b>, as the file gives it (marked * where the file gives none and it is worked out from the C-alphas, which is approximate), and <b>Where</b> each residue sits: core, surface or interface, with a dot within {{ near_angstroms }} Å of a ligand.</span><span>Below them, <b>Other states</b>: where the painted ancestor could plausibly be something else, its other states at least {{ alternative_pp }} likely, most likely first, each in the colour of its own probability. These are the sites an AltAll sequence or a library would vary.</span></span></span></summary>
       {# The lock: the strips scroll as one, held at the same alignment column (structure.js). #}
       <p class="structure-checks"{% if not several %} hidden{% endif %}><label title="Scrolling one sequence scrolls the others to the same alignment column"><input type="hidden" name="scroll" value="off"><input type="checkbox" name="scroll" value="on"{% if display.scroll == "on" %} checked{% endif %}> {% include "phylobot/_icon.html" with name="lock" size=14 %} Scroll the sequences together</label></p>
       {% for p in panels %}{% if p.strip %}
       {% if several %}<p class="structure-strip-title">Panel {{ p.number }}: {{ p.painted.label }} on {{ p.structure.label }}, chain {{ p.focus }}</p>{% endif %}
       <div class="structure-strip" data-structure-strip="{{ p.index }}">
-        <div class="sx-names"><span>&nbsp;</span><span>{{ p.structure.label }}</span><span>{{ first.label }}</span>{% if second %}<span>{{ second.label }}</span>{% endif %}</div>
-        <div class="sx-scroll">{% for cell in p.strip %}<span class="sx" data-key="{{ cell.site.key }}"{% if cell.site.column is not None %} data-col="{{ cell.site.column }}"{% endif %} title="{{ cell.tip }}"><i>{% if cell.tick or forloop.first %}{{ cell.site.residue.label }}{% endif %}</i><b>{{ cell.site.residue.aa }}</b><b{% if cell.a_style %} style="{{ cell.a_style }}"{% endif %}>{% firstof cell.a "·" %}</b>{% if second %}<b{% if cell.b_style %} style="{{ cell.b_style }}"{% endif %}>{% firstof cell.b "·" %}</b>{% endif %}</span>{% if cell.between %}<span class="sx sx-between" title="Columns {{ cell.between.first|add:1 }} to {{ cell.between.last|add:1 }}: residues the structure has no place for"><i></i><b></b>{% if p.which == "a" %}<b style="background: {{ insertion_colour }}">+{{ cell.between.count }}</b>{% if second %}<b style="background: {{ insertion_colour }}">+{{ cell.between.other }}</b>{% endif %}{% else %}<b style="background: {{ insertion_colour }}">+{{ cell.between.other }}</b><b style="background: {{ insertion_colour }}">+{{ cell.between.count }}</b>{% endif %}</span>{% endif %}{% endfor %}</div>
+        <div class="sx-names"><span>&nbsp;</span>{% if p.env.secondary %}<span class="sx-track-name" title="Secondary structure: helix (full bar) and strand (half bar), {% if p.env.secondary_source == 'file' %}as the file gives it{% else %}from the C-alphas' geometry (approximate: the file gives none){% endif %}">Helix / strand{% if p.env.secondary_source != 'file' %}*{% endif %}</span>{% endif %}{% if p.env.measured %}<span class="sx-track-name" title="Core, surface or interface, from this structure's atoms; a dot: within {{ near_angstroms }} Å of a ligand">Where</span>{% endif %}<span>{{ p.structure.label }}</span><span>{{ first.label }}</span>{% if second %}<span>{{ second.label }}</span>{% endif %}{% for r in p.other_rows %}<span class="sx-other-name" title="{{ p.painted.label }}'s other states at least {{ alternative_pp }} likely, most likely first, each in the colour of its own probability">{% if forloop.first %}{% if second %}{{ p.painted.label }}: other{% else %}Other states{% endif %}{% else %}&nbsp;{% endif %}</span>{% endfor %}</div>
+        <div class="sx-scroll">{% for cell in p.strip %}<span class="sx" data-key="{{ cell.site.key }}"{% if cell.site.column is not None %} data-col="{{ cell.site.column }}"{% endif %} title="{{ cell.tip }}"><i>{% if cell.tick or forloop.first %}{{ cell.site.residue.label }}{% endif %}</i>{% if p.env.secondary %}<em class="sx-ss sx-ss-{{ cell.ss|default:'none' }}"></em>{% endif %}{% if p.env.measured %}<em class="sx-where{% if cell.place.near_ligand %} sx-near{% endif %}"{% if cell.place.region %} style="background: {% if cell.place.region == 'core' %}{{ region_colours.core }}{% elif cell.place.region == 'surface' %}{{ region_colours.surface }}{% else %}{{ region_colours.interface }}{% endif %}"{% endif %}></em>{% endif %}<b>{{ cell.site.residue.aa }}</b><b{% if cell.a_style %} style="{{ cell.a_style }}"{% endif %}>{% firstof cell.a "·" %}</b>{% if second %}<b{% if cell.b_style %} style="{{ cell.b_style }}"{% endif %}>{% firstof cell.b "·" %}</b>{% endif %}{% for o in cell.others %}{% if o %}<b class="sx-other" style="{{ o.style }}" title="{{ o.tip }}">{{ o.state }}</b>{% else %}<b class="sx-other"></b>{% endif %}{% endfor %}</span>{% if cell.between %}<span class="sx sx-between" title="Columns {{ cell.between.first|add:1 }} to {{ cell.between.last|add:1 }}: residues the structure has no place for"><i></i>{% if p.env.secondary %}<em class="sx-ss"></em>{% endif %}{% if p.env.measured %}<em class="sx-where"></em>{% endif %}<b></b>{% if p.which == "a" %}<b style="background: {{ insertion_colour }}">+{{ cell.between.count }}</b>{% if second %}<b style="background: {{ insertion_colour }}">+{{ cell.between.other }}</b>{% endif %}{% else %}<b style="background: {{ insertion_colour }}">+{{ cell.between.other }}</b><b style="background: {{ insertion_colour }}">+{{ cell.between.count }}</b>{% endif %}{% for r in p.other_rows %}<b class="sx-other"></b>{% endfor %}</span>{% endif %}{% endfor %}</div>
       </div>
+      {% with src=view_query %}<p class="plot-tools">Download, wrapped into lines: <button type="button" class="link" data-plot-download="png" data-svg-src="{% url 'structure_strip_figure' job.id %}?{{ src }}&amp;panel={{ p.index }}" data-filename="{{ p.file_stem }}-sequence">PNG</button> · <a href="{% url 'structure_strip_figure' job.id %}?{{ src }}&amp;panel={{ p.index }}&amp;download=1" download>SVG</a></p>{% endwith %}
+      {% endif %}{% endfor %}
+      {% if any_secondary or any_measured %}<ul class="structure-legend sx-key">
+        {% if any_secondary %}<li><span class="sx-key-ss sx-key-H"></span> Helix</li><li><span class="sx-key-ss sx-key-E"></span> Strand</li>{% endif %}
+        {% if any_measured %}<li><span class="structure-swatch" style="background: {{ region_colours.core }}"></span> Core</li>
+        <li><span class="structure-swatch" style="background: {{ region_colours.surface }}"></span> Surface</li>
+        <li><span class="structure-swatch" style="background: {{ region_colours.interface }}"></span> Interface</li>
+        <li><span class="sx-key-near"></span> Within {{ near_angstroms }} Å of a ligand</li>{% endif %}</ul>{% endif %}
+    </details>
+
+    <details class="viewer-section" id="summary" open>
+      <summary><h2>Summary of Sites on Structure</h2> <button type="button" class="help-dot" popovertarget="help-structure-summary" aria-label="About Summary of Sites on Structure">?</button><span class="help-popover" popover id="help-structure-summary"><strong>Summary of Sites on Structure</strong><span><span>From each structure's own atoms: whether a residue is in the <b>core</b> (under {{ core_percent }}% of its surface exposed, in its chain alone), on the <b>surface</b>, or at an <b>interface</b> with another chain of the file, and whether it is within {{ near_angstroms }} Å of a ligand. The three regions divide the chain's aligned residues; a ligand's neighbourhood overlaps them.</span><span>Each cell is <b>found / expected</b>: expected is the category's sites spread over the regions as all the chain's aligned residues are. A region marked <span class="enriched">like this</span> holds at least 1.5 times what is expected, two or more sites, and that many would turn up by chance less than 5% of the time (one-sided hypergeometric test, not corrected for the number of rows).</span><span><b>Surface sites evolve faster</b> than buried ones in nearly every protein, so changes gathering on the surface is what to expect, not a discovery. Changes gathering in the core, at an interface or around a ligand are the ones worth a look.</span>{% if selection_model %}<span><b>Positive selection</b> is the sites codeml's {{ selection_model }} places in its class with dN/dS above 1 (Bayes empirical Bayes, P &gt; 0.95), from the job's coding DNA: selection across the whole tree, not this ancestor alone. Selected sites usually sit on the surface, where they meet other molecules; ones near a ligand or at an interface point at function. Read the row only where its test is significant (the job page's Selection section).</span>{% endif %}<span>Burial is relative solvent accessibility (Shrake-Rupley, a 1.4 Å probe; Tien et al. 2013's maximum areas). The interface is any heavy atom within {{ contact_angstroms }} Å of another chain's. Both use the chains in the file, which for a crystal structure is the asymmetric unit, not always the biological assembly.</span></span></span></summary>
+      {% for p in panels %}{% if p.tally or p.env %}
+      {% if several %}<p class="structure-strip-title">Panel {{ p.number }}: {{ p.painted.label }} on {{ p.structure.label }}, chain {{ p.focus }}</p>{% endif %}
+      {% if p.tally %}
+      {% with f=p.tally.figure %}{% if f %}
+      <figure class="structure-composition">
+        <svg viewBox="0 0 {{ f.width }} {{ f.height }}" width="{{ f.width }}" height="{{ f.height }}" role="img"
+             aria-label="Where the residues of chain {{ p.focus }} and each kind of site fall: core, surface, interface{% if f.ligands %} and near a ligand{% endif %}">
+          <text x="{{ f.bar_left }}" y="{{ f.top|add:-12 }}" font-size="11" fill="currentColor" opacity=".7">Core, surface and interface, as a share of each row</text>
+          {% for c in f.ligands %}<text x="{{ c.x }}" y="{{ f.top|add:-12 }}" font-size="11" fill="currentColor" opacity=".7">Within {{ near_angstroms }} Å of {{ c.name }}</text>
+          <line x1="{{ c.x }}" x2="{{ c.x }}" y1="{{ f.top|add:-4 }}" y2="{{ f.bottom }}" stroke="currentColor" stroke-opacity=".35"/>
+          <line x1="{{ c.reference_x|floatformat:1 }}" x2="{{ c.reference_x|floatformat:1 }}" y1="{{ f.top|add:-4 }}" y2="{{ f.bottom }}" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="3 3"><title>All residues: {{ c.reference }}</title></line>{% endfor %}
+          {% for b in f.bars %}
+          <text x="{{ f.label_width }}" y="{{ b.y|add:14 }}" text-anchor="end" font-size="12" fill="currentColor"{% if forloop.first %} font-weight="600"{% endif %}>{{ b.label }} <tspan opacity=".6">({{ b.total }})</tspan></text>
+          {% if b.total %}{% for s in b.segments %}<rect x="{{ s.x|floatformat:1 }}" y="{{ b.y }}" width="{{ s.width|floatformat:1 }}" height="{{ f.bar_height }}" fill="{{ s.colour }}"{% if s.enriched %} stroke="#1d2330" stroke-width="2"{% endif %}><title>{{ s.title }}</title></rect>{% if s.text %}<text x="{{ s.x|floatformat:1 }}" dx="5" y="{{ b.y|add:14 }}" font-size="11" fill="{{ s.text_colour }}"{% if s.enriched %} font-weight="700"{% endif %} pointer-events="none">{{ s.text }}</text>{% endif %}{% endfor %}
+          {% else %}<rect x="{{ f.bar_left }}" y="{{ b.y }}" width="{{ f.bar_width }}" height="{{ f.bar_height }}" fill="none" stroke="currentColor" stroke-opacity=".3" stroke-dasharray="3 3"/><text x="{{ f.bar_left }}" dx="6" y="{{ b.y|add:14 }}" font-size="11" fill="currentColor" opacity=".6">none</text>{% endif %}
+          {% for s in b.shares %}<rect x="{{ s.x }}" y="{{ b.y|add:3 }}" width="{{ s.width|floatformat:1 }}" height="{{ f.bar_height|add:-6 }}" fill="currentColor" fill-opacity="{% if s.enriched %}.85{% else %}.45{% endif %}"><title>{{ s.title }}</title></rect><text x="{{ s.text_x|floatformat:1 }}" y="{{ b.y|add:14 }}" font-size="11" fill="currentColor"{% if s.enriched %} font-weight="700"{% endif %}>{{ s.text }}</text>{% endfor %}
+          {% endfor %}
+          {% for x in f.guides %}<line x1="{{ x|floatformat:1 }}" x2="{{ x|floatformat:1 }}" y1="{{ f.top|add:-4 }}" y2="{{ f.bottom }}" stroke="currentColor" stroke-opacity=".55" stroke-dasharray="2 3"/>{% endfor %}
+        </svg>
+        <figcaption><ul class="structure-legend">{% for label, colour in f.legend %}<li><span class="structure-swatch" style="background: {{ colour }}"></span> {{ label }}</li>{% endfor %}
+          <li><span class="structure-swatch structure-swatch-guide"></span> Where all residues divide</li>
+          {% if f.any_enriched %}<li><span class="structure-swatch structure-swatch-marked"></span> More than expected</li>{% endif %}</ul></figcaption>
+      </figure>
+      {% endif %}{% endwith %}
+      <details class="structure-numbers"><summary>The counts, found / expected</summary>
+      <table class="hits structure-tally">
+        <thead><tr><th>Where</th><th class="num">Residues</th>{% for key, label, total in p.tally.categories %}<th class="num">{{ label }} <span class="hint">({{ total }})</span></th>{% endfor %}</tr></thead>
+        <tbody>{% for row in p.tally.rows %}
+          <tr{% if row.key|slice:":7" == "ligand:" %} class="structure-tally-ligand"{% endif %}><td>{{ row.label }}</td><td class="num">{{ row.sites }}</td>
+            {% for c in row.counts %}<td class="num{% if c.enriched %} enriched{% endif %}" title="{{ c.observed }} found, {{ c.expected|floatformat:1 }} expected; chance of {{ c.observed }} or more: {{ c.p|floatformat:3 }}">{{ c.observed }} <span class="hint">/ {{ c.expected|floatformat:1 }}</span></td>{% endfor %}</tr>{% endfor %}
+        </tbody>
+      </table>
+      </details>
+      {% endif %}
+      {% if p.env.measured %}<p class="hint">{% if p.env.ligands %}Ligands: {{ p.env.ligands|join:", " }}.{% else %}No ligand in this structure.{% endif %}
+        {% if p.env.left_out %}Left out as crystallisation additives: {{ p.env.left_out|join:", " }}.{% endif %}</p>
+      {% elif p.env.note %}<p class="hint">{{ p.env.note }}</p>{% endif %}
+      {% endif %}{% endfor %}
+    </details>
+
+    {% if any_doubt %}
+    <details class="viewer-section" id="uncertain" open>
+      <summary><h2>Uncertain Sites That Matter</h2> <button type="button" class="help-dot" popovertarget="help-structure-uncertain" aria-label="About Uncertain Sites That Matter">?</button><span class="help-popover" popover id="help-structure-uncertain"><strong>Uncertain Sites That Matter</strong><span><span>Most uncertain sites of a reconstruction are on the surface, where a wrong call seldom changes what the protein does. The ones worth an experiment are the exceptions: sites the ancestor is unsure of (probability under {{ doubtful_threshold }}) in the core, at an interface, or within {{ near_angstroms }} Å of a ligand.</span><span>The plot is every reconstructed residue: how exposed it is (across) against the ancestor's probability (up). Click a dot to find the residue.</span><span>The table lists the exceptions, beside a ligand first, then at an interface, then in the core. Each comes with the runner-up state, the one an AltAll reconstruction or a library would try.</span></span></span></summary>
+      {% for p in panels %}{% if p.doubt_plot or p.doubtful %}
+      {% if several %}<p class="structure-strip-title">Panel {{ p.number }}: {{ p.painted.label }} on {{ p.structure.label }}, chain {{ p.focus }}</p>{% endif %}
+      {% with d=p.doubt_plot %}{% if d %}
+      <figure class="structure-doubt-plot">
+        <svg viewBox="0 0 {{ d.width }} {{ d.height }}" width="{{ d.width }}" height="{{ d.height }}" role="img"
+             aria-label="Posterior probability of each residue of {{ p.painted.label }} against how exposed it is">
+          <line x1="{{ d.core_x }}" x2="{{ d.core_x }}" y1="{{ d.top }}" y2="{{ d.plot_bottom }}" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="3 3"/>
+          <line x1="{{ d.left }}" x2="{{ d.plot_right }}" y1="{{ d.threshold_y }}" y2="{{ d.threshold_y }}" stroke="currentColor" stroke-opacity=".45" stroke-dasharray="5 3"/>
+          <text x="{{ d.plot_right }}" y="{{ d.threshold_y|add:-4 }}" text-anchor="end" font-size="10" fill="currentColor" opacity=".7">{{ doubtful_threshold }}</text>
+          <text x="{{ d.core_x|add:-4 }}" y="{{ d.plot_bottom|add:-5 }}" text-anchor="end" font-size="10" fill="currentColor" opacity=".7">← core</text>
+          <line x1="{{ d.left }}" x2="{{ d.plot_right }}" y1="{{ d.plot_bottom }}" y2="{{ d.plot_bottom }}" stroke="currentColor" stroke-opacity=".5"/>
+          <line x1="{{ d.left }}" x2="{{ d.left }}" y1="{{ d.top }}" y2="{{ d.plot_bottom }}" stroke="currentColor" stroke-opacity=".5"/>
+          {% for t in d.x_ticks %}<text x="{{ t.x }}" y="{{ d.plot_bottom|add:15 }}" text-anchor="middle" font-size="10" fill="currentColor">{{ t.label }}</text>{% endfor %}
+          {% for t in d.y_ticks %}<text x="{{ d.left|add:-6 }}" y="{{ t.y }}" dy="3" text-anchor="end" font-size="10" fill="currentColor">{{ t.label }}</text>{% endfor %}
+          <text x="{{ d.left }}" y="{{ d.height|add:-6 }}" font-size="11" fill="currentColor">Exposed surface (relative accessibility) →</text>
+          <text transform="translate(14 {{ d.plot_bottom }}) rotate(-90)" font-size="11" fill="currentColor">Probability of the ancestor's residue →</text>
+          {% for dot in d.dots %}<circle cx="{{ dot.x|floatformat:1 }}" cy="{{ dot.y|floatformat:1 }}" r="3.4" fill="{{ dot.colour }}" fill-opacity=".8"{% if dot.ring %} stroke="currentColor" stroke-width="1.4"{% else %} stroke="none"{% endif %} data-structure-col="{{ dot.column }}" class="structure-doubt-dot"><title>{{ dot.title }}</title></circle>{% endfor %}
+        </svg>
+        <figcaption><ul class="structure-legend">{% for label, colour in d.legend %}<li><span class="structure-swatch" style="background: {{ colour }}"></span> {{ label }}</li>{% endfor %}
+          <li><span class="structure-swatch structure-swatch-ring"></span> Within {{ near_angstroms }} Å of a ligand</li></ul>
+          <span class="hint">Uncertain: {% for region, c in d.counts.items %}{{ region }} {{ c.0 }} of {{ c.1 }}{% if not forloop.last %}, {% endif %}{% endfor %}.</span></figcaption>
+      </figure>
+      {% endif %}{% endwith %}
+      {% if p.doubtful %}
+      <p class="table-downloads">{% include "phylobot/_icon.html" with name="download" size=14 %}
+        <a href="{% url 'structure_uncertain_export' job.id 'csv' %}?{{ view_query }}&amp;panel={{ p.index }}" download title="Every row of this table as CSV ({{ p.doubtful|length }}), probabilities unrounded, with each residue's accessibility and ligand distance">CSV</a> ·
+        <a href="{% url 'structure_uncertain_export' job.id 'xlsx' %}?{{ view_query }}&amp;panel={{ p.index }}" download title="Every row of this table as an Excel workbook ({{ p.doubtful|length }}), probabilities unrounded, with each residue's accessibility and ligand distance">Excel</a></p>
+      <div class="structure-changes">
+        <table class="hits">
+          <thead><tr><th class="num">Column</th><th>On {{ p.structure.label }}</th><th>Why it matters</th><th>{{ p.painted.label }}</th><th>Runner-up</th></tr></thead>
+          <tbody>{% for row in p.doubtful|slice:max_doubtful %}
+            <tr><td class="num"><button type="button" class="link" data-structure-col="{{ row.column }}">{{ row.column|add:1 }}</button></td>
+              <td>{{ row.residue }}</td>
+              <td>{{ row.reasons|join:" · " }}</td>
+              <td>{{ row.state }} <span class="hint">{{ row.pp|floatformat:2 }}</span></td>
+              <td>{% if row.alternative %}{{ row.alternative }} <span class="hint">{{ row.alternative_pp|floatformat:2 }}</span>{% else %}—{% endif %}</td></tr>{% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if p.doubtful|length > max_doubtful %}<p class="hint">The first {{ max_doubtful }} of {{ p.doubtful|length }} are listed.</p>{% endif %}
+      {% elif p.doubt_plot %}<p class="hint">None of {{ p.painted.label }}'s uncertain sites is buried, at an interface or beside a ligand.</p>{% endif %}
       {% endif %}{% endfor %}
     </details>
     {% endif %}
 
+    {% endif %}
+
     {% if second and panels %}
     <details class="viewer-section" id="changes" open>
-      <summary><h2>Changes</h2></summary>
+      <summary><h2>Changes</h2> <button type="button" class="help-dot" popovertarget="help-structure-changes" aria-label="About Changes">?</button><span class="help-popover" popover id="help-structure-changes"><strong>Changes</strong><span><span>Every alignment column where {{ first.label }} and {{ second.label }} differ, named first to second and numbered by alignment column, as on the mutational path page. Click a change to go to it in 3D; greyed rows have no residue in the structure.</span><span>Under each residue: where it sits (core, surface or interface), and the ligand within {{ near_angstroms }} Å if there is one. The two probabilities are each sequence's posterior for its own state there.</span></span></span></summary>
       <p>{{ changes_total }} site{{ changes_total|pluralize }} differ between <strong>{{ first.label }}</strong> and
         <strong>{{ second.label }}</strong>; {{ changes_on_structure }} of them {{ changes_on_structure|pluralize:"is,are" }} at a residue of {% if several %}a structure shown{% else %}this structure{% endif %}.
         {% if steps %}They happened along {{ steps.branches|length }} branches.{% endif %}
@@ -215,7 +316,7 @@
               <td>{% if c.on_structure %}<button type="button" class="link" data-structure-col="{{ c.column|add:-1 }}">{{ c.label }}</button>{% else %}{{ c.label }}{% endif %}</td>
               <td class="num">{{ c.column }}</td>
               <td>{% if c.kind == "sub" %}substitution{% elif c.kind == "lost" %}deletion{% else %}insertion{% endif %}</td>
-              {% for where in c.where %}<td>{{ where|default:"—" }}</td>{% endfor %}
+              {% for where, place in c.cells %}<td>{{ where|default:"—" }}{% if place %} <span class="hint structure-place">{{ place }}</span>{% endif %}</td>{% endfor %}
               <td class="num">{% if c.pp is not None %}{{ c.pp|floatformat:2 }}{% else %}—{% endif %}</td>
               <td class="num">{% if c.other_pp is not None %}{{ c.other_pp|floatformat:2 }}{% else %}—{% endif %}</td>
               {% if steps %}<td>{{ c.when }}</td>{% endif %}

@@ -20,8 +20,9 @@ from __future__ import annotations
 import random
 import re
 import string
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import combinations
 from math import comb, inf
 
@@ -240,6 +241,13 @@ DEFAULT_BUDGET = 24
 DEFAULT_STRATEGY = "supported"
 MAX_BUDGET = 10_000  # a number of wells, not a limit anyone should reach
 MAX_SUBSTITUTIONS = 2  # above 2 the binomial runs away; `count_candidates` refuses first
+# Sites a posterior draw changes (`Axes.draw_sites`): 0 is "any", every site drawn from its
+# own posterior; k changes exactly k uncertain sites. The page offers these.
+DRAW_SITE_CHOICES = (0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20)
+MAX_DRAW_SITES = DRAW_SITE_CHOICES[-1]
+# Filling the wells skips a draw that repeats a sequence already made for its ancestor;
+# this many tries per draw wanted (plus a floor) before it accepts that there are no more.
+DRAW_TRIES = 50
 
 
 @dataclass(frozen=True)
@@ -287,12 +295,21 @@ class Axes:
     `max_substitutions` m gives every combination of up to m single-site alternates
     (those at or above `threshold`); 0 is off, 1 the single-site alternates themselves.
     `samples` is off at 0 and has no module default (see above).
+
+    `fill` (owner, 2026-11-27) replaces `samples` with the wells themselves: each ancestor
+    gets an equal share of the budget (`shares`), its controls go first, and posterior
+    draws fill the rest of its share (`draw_counts`), each a sequence not already made for
+    that ancestor. `draw_sites` is how far a draw goes from the ML sequence: 0 draws every
+    site from its own posterior (`posterior_sample`); k changes exactly k uncertain sites
+    (`ExactDraws`), so 1 gives single-site variants chosen by their posteriors.
     """
 
     alt_all: bool = True
     threshold: float = ALT_ALL_THRESHOLD
     samples: int = 0
     max_substitutions: int = 0
+    fill: bool = False
+    draw_sites: int = 0
 
 
 @dataclass(frozen=True)
@@ -370,59 +387,237 @@ def posterior_sample(target: Target, rng: random.Random) -> str:
     return "".join(drawn)
 
 
+@dataclass(frozen=True)
+class Uncertain:
+    """An uncertain site as an exact-k draw sees it: its column (0-based), the odds of
+    leaving the ML state for a plausible alternative, and those alternatives."""
+
+    column: int
+    odds: float  # (sum of the plausible alternatives' pp) / (the ML state's pp)
+    states: tuple[tuple[str, float], ...]  # the alternatives at or above the threshold
+
+
+def uncertain_sites(target: Target, threshold: float) -> list[Uncertain]:
+    """The target's uncertain sites — the columns `ambiguous_swaps` finds — with every
+    alternative at or above `threshold`, not only the best one."""
+    columns = split_columns(target.template, target.width)
+    if len(columns) != len(target.dists):
+        raise ValueError(f"columns differ: ancestor {len(columns)}, posteriors {len(target.dists)}")
+    gap = target.gap_column
+    out = []
+    for column, (ml, dist) in enumerate(zip(columns, target.dists, strict=True)):
+        if ml == gap:
+            continue
+        states = tuple((state, pp) for state, pp in dist if state != ml and pp >= threshold)
+        if not states:
+            continue
+        ml_pp = next((pp for state, pp in dist if state == ml), 0.0)
+        odds = sum(pp for _, pp in states) / max(ml_pp, 1e-9)
+        out.append(Uncertain(column, odds, states))
+    return out
+
+
+class ExactDraws:
+    """Draws that change exactly `k` of a target's uncertain sites.
+
+    Each is a draw from the marginal posteriors *conditioned on* exactly k sites leaving
+    the ML state, with the alternatives limited to the plausible ones (pp at or above the
+    threshold, the page's own notion of uncertain). Under independent sites that makes a
+    set S of sites as likely as the product of their odds (`Uncertain.odds`), so sites are
+    chosen by conditional Poisson sampling: walking the sites in order, each is taken with
+    the probability that the remaining choice still works out (`suffix`, the elementary
+    symmetric sums of the odds of the sites after it). The state at each chosen site is
+    then drawn among its plausible alternatives in proportion to their pp. k = 1 is a
+    single-site variant drawn by its posterior; k at or past the number of uncertain
+    sites changes all of them.
+    """
+
+    def __init__(self, target: Target, threshold: float, k: int) -> None:
+        self.target = target
+        self.sites = uncertain_sites(target, threshold)
+        self.k = min(max(k, 0), len(self.sites))
+        m = len(self.sites)
+        # suffix[j][t]: the sum, over every t-subset of sites j..m-1, of its odds' product.
+        self.suffix = [[0.0] * (self.k + 1) for _ in range(m + 1)]
+        self.suffix[m][0] = 1.0
+        for j in range(m - 1, -1, -1):
+            row, below, odds = self.suffix[j], self.suffix[j + 1], self.sites[j].odds
+            row[0] = 1.0
+            for t in range(1, self.k + 1):
+                row[t] = below[t] + odds * below[t - 1]
+
+    def draw(self, rng: random.Random) -> str:
+        columns = split_columns(self.target.template, self.target.width)
+        need = self.k
+        for j, site in enumerate(self.sites):
+            if need == 0:
+                break
+            total = self.suffix[j][need]
+            take = site.odds * self.suffix[j + 1][need - 1] / total if total > 0 else 1.0
+            if rng.random() >= take:
+                continue
+            need -= 1
+            point = rng.random() * sum(pp for _, pp in site.states)
+            running = 0.0
+            state = site.states[-1][0]
+            for candidate_state, pp in site.states:
+                running += pp
+                if point < running:
+                    state = candidate_state
+                    break
+            columns[site.column] = state
+        return "".join(columns)
+
+
 def ambiguous_swaps(target: Target, threshold: float) -> list[Swap]:
     """The target's alternatives at or above `threshold`: its ambiguous sites."""
     found = alternatives(target.template, target.dists, target.width)
     return [swap for swap in found if swap.pp >= threshold]
 
 
-def count_candidates(targets: Sequence[Target], axes: Axes) -> int:
+def shares(targets: Sequence[Target], axes: Axes, budget: int) -> list[int]:
+    """Each target's equal share of `budget` wells. What does not divide evenly goes one
+    well each to the targets with the most uncertain sites (then in library order), where
+    an extra draw has the most left to cover."""
+    if not targets:
+        return []
+    base, extra = divmod(max(budget, 0), len(targets))
+    ambiguous = [len(ambiguous_swaps(t, axes.threshold)) for t in targets]
+    out = [base] * len(targets)
+    for i in sorted(range(len(targets)), key=lambda i: (-ambiguous[i], i))[:extra]:
+        out[i] += 1
+    return out
+
+
+def draw_counts(targets: Sequence[Target], axes: Axes, budget: int | None = None) -> list[int]:
+    """How many posterior draws each target gets: `samples` each, or under `fill` what is
+    left of its share once its ML sequence, its AltAll (where it differs from the ML
+    sequence) and any single-site alternates are counted. Under `fill` this is the
+    estimate `count_candidates` gives before anything is made; `_filled` also counts the
+    proteins two targets share, so a target may draw a few more."""
+    if not axes.fill or budget is None:
+        return [max(axes.samples, 0)] * len(targets)
+    out = []
+    for target, share in zip(targets, shares(targets, axes, budget), strict=True):
+        ambiguous = len(ambiguous_swaps(target, axes.threshold))
+        fixed = 1 + (1 if axes.alt_all and ambiguous else 0)
+        fixed += sum(comb(ambiguous, k) for k in range(1, max(axes.max_substitutions, 0) + 1))
+        out.append(max(share - fixed, 0))
+    return out
+
+
+def count_candidates(targets: Sequence[Target], axes: Axes, budget: int | None = None) -> int:
     """How many sequences the ticked axes imply, without generating one: the live count
     the library page shows before the user commits to a budget (the New Job page's
-    honest-arithmetic pattern). Deduplication only ever reduces it."""
+    honest-arithmetic pattern). Deduplication only ever reduces it. `budget` matters only
+    under `fill`, where it decides the draws."""
     total = 0
-    for target in targets:
+    for target, draws in zip(targets, draw_counts(targets, axes, budget), strict=True):
         ambiguous = len(ambiguous_swaps(target, axes.threshold))
-        total += 1 + (1 if axes.alt_all else 0) + max(axes.samples, 0)
+        total += 1 + (1 if axes.alt_all else 0) + draws
         total += sum(comb(ambiguous, k) for k in range(1, max(axes.max_substitutions, 0) + 1))
     return total
 
 
-def generate(targets: Sequence[Target], axes: Axes, seed: str | int = "") -> list[Candidate]:
+def generate(
+    targets: Sequence[Target], axes: Axes, seed: str | int = "", budget: int | None = None
+) -> list[Candidate]:
     """Every sequence the ticked axes imply, one `Candidate` each (duplicates included:
     `reduce` is what collapses them, and how many choices agree is the signal).
 
     Deterministic: posterior samples draw from `seed`, which the library's spec keeps, so
     the same spec over a finished job's unchanging files reproduces the same members.
+    `budget` decides the draws under `fill` (`_filled`).
     """
-    if (asked := count_candidates(targets, axes)) > CANDIDATE_LIMIT:
+    if (asked := count_candidates(targets, axes, budget)) > CANDIDATE_LIMIT:
         raise ValueError(
             f"{asked} sequences asked for, over the {CANDIDATE_LIMIT} limit: "
             "lower the substitutions from ML, the samples, or the number of targets"
         )
+    if axes.fill and budget is not None:
+        return _filled(targets, axes, seed, budget)
     made: list[Candidate] = []
-    for target in targets:
-        source = target.source
-        made.append(Candidate(target.template, "ML", "ml", source))
-        swaps = ambiguous_swaps(target, axes.threshold)
-        if axes.alt_all:
-            design = alt_all(
-                target.template, target.dists, axes.threshold, target.width, found=swaps
-            )
-            made.append(Candidate(design.sequence, "ALT", "altall", source))
-        for size in range(1, max(axes.max_substitutions, 0) + 1):
-            for chosen in combinations(swaps, size):
-                # Several alternates run together, since the character set has no
-                # separator to spare ("K300R/L22M" is how a bench would write it).
-                variant = "".join(swap_label(swap) for swap in chosen)
-                made.append(Candidate(with_swaps(target, chosen), variant, "single", source))
-        if axes.samples > 0:
-            # One stream per target, keyed by the source, so a target's samples do not
-            # shift when another target is added to the library.
-            rng = random.Random(f"{seed}:{source.combination}:{source.node}:{source.gap}")
-            for number in range(1, axes.samples + 1):
-                drawn = posterior_sample(target, rng)
-                made.append(Candidate(drawn, f"S{number}", "sample", source))
+    for target, draws in zip(targets, draw_counts(targets, axes, budget), strict=True):
+        made += _fixed(target, axes)
+        # One stream per target, keyed by the source, so a target's samples do not shift
+        # when another target is added to the library.
+        rng = _stream(target, seed)
+        one = _drawer(target, axes)
+        made += _samples(target, [one(rng) for _ in range(draws)])
+    return made
+
+
+def _fixed(target: Target, axes: Axes) -> list[Candidate]:
+    """A target's ML sequence, its AltAll and its single-site alternates."""
+    source = target.source
+    made = [Candidate(target.template, "ML", "ml", source)]
+    swaps = ambiguous_swaps(target, axes.threshold)
+    if axes.alt_all:
+        design = alt_all(target.template, target.dists, axes.threshold, target.width, found=swaps)
+        made.append(Candidate(design.sequence, "ALT", "altall", source))
+    for size in range(1, max(axes.max_substitutions, 0) + 1):
+        for chosen in combinations(swaps, size):
+            # Several alternates run together, since the character set has no separator
+            # to spare ("K300R/L22M" is how a bench would write it).
+            variant = "".join(swap_label(swap) for swap in chosen)
+            made.append(Candidate(with_swaps(target, chosen), variant, "single", source))
+    return made
+
+
+def _stream(target: Target, seed: str | int) -> random.Random:
+    source = target.source
+    return random.Random(f"{seed}:{source.combination}:{source.node}:{source.gap}")
+
+
+def _drawer(target: Target, axes: Axes) -> Callable[[random.Random], str]:
+    """One posterior draw: every site from its own posterior, or exactly k sites."""
+    if axes.draw_sites > 0:
+        return ExactDraws(target, axes.threshold, axes.draw_sites).draw
+    return partial(posterior_sample, target)
+
+
+def _samples(target: Target, drawn: list[str]) -> list[Candidate]:
+    return [
+        Candidate(sequence, f"S{number}", "sample", target.source)
+        for number, sequence in enumerate(drawn, start=1)
+    ]
+
+
+def _filled(targets: Sequence[Target], axes: Axes, seed: str | int, budget: int) -> list[Candidate]:
+    """`generate` under `fill`: every target's controls first, then draws to fill its
+    share of the wells.
+
+    The wells are counted as `reduce` and `select` will see them. A protein two targets
+    share (the same ancestor's ML sequence from two alignments, say) is one well, named
+    after its highest-priority candidate (`Candidate.priority`), so it counts against that
+    target alone and the other draws one more. No draw repeats a protein already made
+    anywhere in the library: a repeat would take a well and test nothing. Where the
+    distinct draws run out (one uncertain site has only so many alternatives), the share
+    is left short rather than padded.
+    """
+    fixed = [_fixed(target, axes) for target in targets]
+    owner: dict[str, Candidate] = {}
+    for candidate in (c for made in fixed for c in made):
+        held = owner.get(candidate.unaligned)
+        if held is None or candidate.priority < held.priority:
+            owner[candidate.unaligned] = candidate
+    owned: dict[tuple[int, str, str], int] = {}
+    for candidate in owner.values():
+        owned[candidate.source.key] = owned.get(candidate.source.key, 0) + 1
+    seen = set(owner)
+    made = [c for group in fixed for c in group]
+    for target, share in zip(targets, shares(targets, axes, budget), strict=True):
+        wanted = max(share - owned.get(target.source.key, 0), 0)
+        rng, one = _stream(target, seed), _drawer(target, axes)
+        drawn: list[str] = []
+        for _ in range(DRAW_TRIES * wanted + 100 if wanted else 0):
+            if len(drawn) == wanted:
+                break
+            sequence = one(rng)
+            if (protein := sequence.replace("-", "")) not in seen:
+                seen.add(protein)
+                drawn.append(sequence)
+        made += _samples(target, drawn)
     return made
 
 
@@ -970,6 +1165,8 @@ class Design:
                 "threshold": float(self.axes.threshold),
                 "samples": int(self.axes.samples),
                 "max_substitutions": int(self.axes.max_substitutions),
+                "fill": bool(self.axes.fill),
+                "draw_sites": int(self.axes.draw_sites),
             },
             "budget": int(self.budget),
             "strategy": self.strategy,
@@ -977,7 +1174,8 @@ class Design:
 
 
 def default_design(threshold: float = ALT_ALL_THRESHOLD) -> Design:
-    return Design(axes=Axes(threshold=threshold, samples=DEFAULT_SAMPLES))
+    """A new library's design: draws fill the wells (owner, 2026-11-27)."""
+    return Design(axes=Axes(threshold=threshold, samples=DEFAULT_SAMPLES, fill=True))
 
 
 def design_from(spec: dict[str, object], threshold: float | None = None) -> Design:
@@ -993,6 +1191,10 @@ def design_from(spec: dict[str, object], threshold: float | None = None) -> Desi
         threshold=float(use if isinstance(use, int | float) else ALT_ALL_THRESHOLD),
         samples=clamp_int(axes_entry.get("samples", DEFAULT_SAMPLES), 0, 10_000),
         max_substitutions=clamp_int(axes_entry.get("max_substitutions", 0), 0, MAX_SUBSTITUTIONS),
+        # A library saved before `fill` existed keeps its fixed draws; one never saved
+        # starts from `default_design`, which fills.
+        fill=bool(axes_entry.get("fill", not isinstance(stored, dict))),
+        draw_sites=clamp_int(axes_entry.get("draw_sites", 0), 0, MAX_DRAW_SITES),
     )
     strategy = spec.get("strategy")
     return Design(

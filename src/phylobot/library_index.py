@@ -13,6 +13,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from phylobot.executors import as_list
+
 # A library's state, read from the spec and the export receipts rather than stored: the
 # three steps of the flow (collect ancestors -> design the set -> export).
 DRAFT = "draft"
@@ -85,8 +87,8 @@ def model_count(params: dict[str, Any]) -> int:
 def axes(params: dict[str, Any]) -> list[Axis]:
     """The job's axes, from its stored parameters — never from `summary.json`, which
     would be a storage read per card."""
-    aligners = [a for a in params.get("aligners") or [] if a != "none"]
-    trees = [t for t in params.get("tree_builders") or [] if t != "none"]
+    aligners = [a for a in as_list(params.get("aligners")) if a != "none"]
+    trees = [t for t in as_list(params.get("tree_builders")) if t != "none"]
     gaps = list(params.get("gap_methods") or [])
     return [
         Axis("aligners", "aligners", "aligner", len(aligners)),

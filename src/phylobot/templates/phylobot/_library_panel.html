@@ -11,7 +11,7 @@
   </div>
   <form method="get" action="{{ request.path }}" id="library-controls" class="job-panel-body library-controls">
     <div class="panel-field threshold-control">
-      <span class="threshold-label">Uncertainty Threshold {% include "phylobot/_help.html" with id="uncertainty-threshold" title="Uncertainty threshold" body="The lowest posterior probability an ancestor's ML residue must reach to be treated as confident. At a site below it, the residue is flagged uncertain and its strongest alternative is offered as an AltAll. Raising the threshold flags more sites, so the library samples more alternatives and the designed set grows larger and more diverse; lowering it trusts the ML residue at more sites, giving a smaller, more conservative set." %}</span>
+      <span class="threshold-label">Uncertainty Threshold {% include "phylobot/_help.html" with id="uncertainty-threshold" title="Uncertainty threshold" body="A site is uncertain when a state other than the ancestor's ML residue has a posterior probability at or above this threshold; the strongest such state is what AltAll takes there. Lowering the threshold flags more sites, so the library samples more alternatives and the designed set grows larger and more diverse; raising it trusts the ML residue at more sites, giving a smaller, more conservative set. The ancestor viewer's threshold means the same, so the two pages count the same sites." %}</span>
       <span class="threshold-inputs">
         <input type="range" class="threshold-slider" value="{{ threshold }}" min="{{ threshold_min }}"
                max="{{ threshold_max }}" step="0.01" aria-label="Uncertainty threshold slider">

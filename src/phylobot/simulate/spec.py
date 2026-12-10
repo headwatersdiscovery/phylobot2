@@ -48,8 +48,11 @@ MAX_ROOT_LENGTH = 100_000
 MAX_SEEDS = 1000
 MAX_FORCED = 50
 
-# IQ-TREE model strings: names, numbers and their separators only.
-MODEL_PATTERN = re.compile(r"[A-Za-z0-9+{}.,/_-]{1,2000}")
+# IQ-TREE model strings: names, numbers and their separators only. ":" separates a
+# mixture class's rate and weight (MIX{LG+FC20pi1:1:0.05,...}: phylobot.fitted_model); a
+# C60 mixture with a +F class written out is about 1,900 characters. The string reaches
+# AliSim as one argument (engine.py's argument lists), never through a shell.
+MODEL_PATTERN = re.compile(r"[A-Za-z0-9+{}.,:/_-]{1,4000}")
 SEQTYPE_PATTERN = re.compile(r"CODON[0-9]{1,2}")
 RATES_PATTERN = re.compile(r"[0-9]*\.?[0-9]+(,[0-9]*\.?[0-9]+)?")
 SIZE = r"(GEO|NB|POW|LAV)\{[0-9.]+(/[0-9.]+){0,2}\}"

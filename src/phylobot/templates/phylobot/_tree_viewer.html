@@ -88,9 +88,32 @@
   <figure class="plot tree-figure" data-filename="{{ file_stem }}">
     <div class="plot-tools tree-toolbar">
       {% if path_starts %}<button type="button" class="path-pick with-icon" data-path-pick title="Click an ancestor on the tree, then one of its descendants, to see what changed on each branch between them">{% include "phylobot/_icon.html" with name="route" size=16 %} Trace a Mutational Path</button>{% endif %}
+      {% if selectable %}<button type="button" class="tree-select with-icon" data-tree-select aria-pressed="false" title="Click ancestors on the tree to select several, then add them to a library together">{% include "phylobot/_icon.html" with name="check" size=16 %} Select Ancestors</button>{% endif %}
       {% if selection.node_names %}<span class="tree-toolbar-tip">{% if popovers %}Click an ancestor to view, name or fold it{% else %}Click an ancestor to open it{% endif %}{% if labels_auto and node_labels == "named" %} · hover one for its name{% endif %}</span>{% endif %}
       <span class="tree-toolbar-downloads">Download <button type="button" class="link" data-plot-download="png">PNG</button> · <button type="button" class="link" data-plot-download="svg">SVG</button></span>
     </div>
+    {% if selectable %}{# "Select Ancestors" (tree_select.js): shown while selecting. Its #}
+    {# controls have no names, so the tree's GET form never sends them; the script posts #}
+    {# the picks through tree.html's #library-add-selected / #library-add-best forms. #}
+    <div class="tree-select-bar" data-tree-select-bar hidden data-combination="{{ combination }}"
+         data-gaps="{{ version }}" data-next="{{ canonical_url }}">
+      {{ best_counts|json_script:"tree-select-best" }}
+      <p class="tree-select-status" role="status"><span data-select-says></span>
+        <button type="button" class="link" data-select-clear hidden>Clear</button>
+        <button type="button" class="link" data-select-done>Done</button></p>
+      <p class="tree-select-actions">
+        <label>Library
+          <select data-select-library aria-label="Library to add to" onchange="event.stopPropagation()">{% for lib in library_choices %}
+            <option value="{{ lib.id }}"{% if forloop.first %} selected{% endif %}>{{ lib.name }}</option>{% endfor %}
+            <option value="new"{% if not library_choices %} selected{% endif %}>a new library</option>
+          </select></label>
+        <button type="button" data-select-add="tree" disabled
+                title="The selected ancestors as reconstructed on this tree: {{ version_label }}">Add from this tree</button>
+        {% if best_counts %}<button type="button" data-select-add="best" disabled
+                title="Each selected ancestor as reconstructed on every alignment, under that alignment's best model by BIC: {{ version_label }}">Add best of each alignment</button>
+        {% include "phylobot/_help.html" with id="tree-select-best-help" title="Best of each alignment" body="Each selected ancestor is found again on every alignment's best tree by BIC (the job's other combinations, matched by clade) and added as reconstructed there. This carries alignment uncertainty into the library without the weaker models. An ancestor whose clade is missing from an alignment's best tree is left out for that alignment; the count on the button is what will be added." %}{% endif %}
+      </p>
+    </div>{% endif %}
     <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
          viewBox="0 0 {{ d.width }} {{ d.height }}" width="{{ d.width }}" height="{{ d.height }}"
          font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img"
@@ -108,7 +131,7 @@
       {% for leaf in d.leaves %}<text class="tree-leaf" data-leaf="{{ leaf.name }}" x="{{ leaf.x|add:6 }}" y="{{ leaf.y }}" dominant-baseline="middle" font-size="13"
         fill="{% if leaf.outgroup %}#5d6675{% else %}#1d2330{% endif %}"{% if leaf.outgroup %} font-style="italic"{% endif %}>{{ leaf.name }}{% if leaf.note %}<tspan fill="#5d6675" font-style="italic"> {{ leaf.note }}</tspan>{% endif %}</text>
       {% endfor %}
-      {% for cl in d.collapsed %}<g class="tree-clade" data-node="{{ cl.name }}">
+      {% for cl in d.collapsed %}<g class="tree-clade" data-node="{{ cl.name }}"{% if cl.called %} data-called="{{ cl.called }}"{% endif %}>
         <polygon points="{{ cl.points }}" fill="{{ cl.fill }}" stroke="{{ cl.border_colour }}" stroke-width="{{ cl.border_width|floatformat:'-2' }}" stroke-linejoin="round"/>
         {% if cl.label %}<text x="{{ cl.base_x|add:8 }}" y="{{ cl.y }}" dominant-baseline="middle" font-size="13" fill="#1d2330"><tspan font-weight="bold">{{ cl.label }}</tspan>{% if not cl.alike %} ≈{% endif %} <tspan fill="#5d6675" font-size="11">({{ cl.leaves }})</tspan></text>{% else %}<text x="{{ cl.base_x|add:8 }}" y="{{ cl.y }}" dominant-baseline="middle" font-size="12" font-style="italic" fill="#5d6675">{{ cl.name }}{% if not cl.alike %} ≈{% endif %} ({{ cl.leaves }} seqs)</text>{% endif %}
         <circle class="dot" cx="{{ cl.apex_x }}" cy="{{ cl.y }}" r="4.5" fill="#2457a6"/>
@@ -116,7 +139,7 @@
         <title>{% if cl.called %}{{ cl.called }} — {% elif cl.label %}{{ cl.label }} — {% endif %}{{ cl.name }}: {{ cl.leaves }} sequences folded — click to label, restyle or expand</title></g>
       {% endfor %}
       {% for n in d.nodes %}{% if n.event %}<rect x="{{ n.x|add:-7 }}" y="{{ n.y|add:-7 }}" width="14" height="14" fill="none" stroke="#c0392b" stroke-width="{% if n.event.weak %}1.6" stroke-dasharray="3 2{% else %}2{% endif %}"><title>{{ n.name }}: {% if n.event.weak %}doubtful {% endif %}gene {{ n.event.kind }} inferred by GeneRax, in {{ n.event.species }}{% if n.event.overlap %}; {{ n.event.overlap.describe }}{% endif %}{% if n.event.weak %}. A real duplication leaves both copies in many of the same species; copies that share so few usually mean this tree grouped the sequences wrongly and GeneRax explained the mismatch as a duplication plus losses.{% endif %}</title></rect>{% endif %}{% endfor %}
-      {% for n in d.nodes %}{% if n.link %}<a href="{{ n.href }}" class="tree-node" data-node="{{ n.name }}">
+      {% for n in d.nodes %}{% if n.link %}<a href="{{ n.href }}" class="tree-node" data-node="{{ n.name }}"{% if n.called %} data-called="{{ n.called }}"{% endif %}>
         <title>{% if n.called %}{{ n.called }} ({{ n.name }}){% else %}{{ n.name }}{% endif %} · {{ n.leaves }} sequences{% if n.support %} · support {{ n.support }}{% endif %} — click to view or name this ancestor</title>
         <circle cx="{{ n.x }}" cy="{{ n.y }}" r="11" fill="transparent"/>
         {% if n.name == highlight %}<circle cx="{{ n.x }}" cy="{{ n.y }}" r="8" fill="none" stroke="#e08214" stroke-width="2.5"/>{% endif %}

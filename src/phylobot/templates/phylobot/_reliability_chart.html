@@ -1,0 +1,54 @@
+{# A reliability diagram (esr_views.reliability / chart `c`): observed accuracy against #}
+{# the most probable residue's posterior, one line per series (colour and dash). Colours #}
+{# are SVG attributes (light values; dark.css remaps them on the page) and the key is #}
+{# inside the SVG, so plots.js's PNG and SVG keep both. `kind` names the download and the #}
+{# "?" (one per page and kind); `hint`, how to read it, is that popover. #}
+<figure class="plot esr-chart" data-filename="{{ kind }}.{{ job.id|stringformat:'s'|slice:':8' }}.reliability">
+  <div class="esr-head">
+    <h3>Reliability <button type="button" class="help-dot" popovertarget="help-reliability-{{ kind }}" aria-label="How to read the reliability diagram">?</button><span class="help-popover" popover id="help-reliability-{{ kind }}"><strong>Reliability</strong><span>{{ hint }}</span></span></h3>
+    <div class="plot-tools">Download <button type="button" class="link" data-plot-download="png">PNG</button> · <button type="button" class="link" data-plot-download="svg">SVG</button></div>
+  </div>
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {{ c.width }} {{ c.height }}" width="{{ c.width }}" height="{{ c.height }}"
+       font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img"
+       aria-label="Observed accuracy against posterior probability">
+    <rect class="background" width="{{ c.width }}" height="{{ c.height }}" fill="#ffffff"/>
+    {% for t in c.ticks %}
+      <line x1="{{ c.left }}" x2="{{ c.right_edge }}" y1="{{ t.y }}" y2="{{ t.y }}" stroke="#d8dde5" stroke-width="1"/>
+      <text x="{{ c.left|add:-8 }}" y="{{ t.y }}" text-anchor="end" dominant-baseline="middle" font-size="13" fill="#5d6675">{{ t.value }}</text>
+      <text x="{{ t.x }}" y="{{ c.bottom_edge|add:18 }}" text-anchor="middle" font-size="13" fill="#5d6675">{{ t.value }}</text>
+    {% endfor %}
+    <path d="{{ c.diagonal }}" fill="none" stroke="#5d6675" stroke-width="1" stroke-dasharray="4 4"/>
+    <text x="{{ c.x_middle }}" y="{{ c.axis_label_y }}" text-anchor="middle" font-size="14" fill="#1d2330">Posterior of the most probable residue</text>
+    <text transform="translate(14 {{ c.y_middle }}) rotate(-90)" text-anchor="middle" font-size="14" fill="#1d2330">Observed accuracy</text>
+    {% for s in c.series %}
+      <path d="{{ s.path }}" fill="none" stroke="{{ s.colour }}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"{% if s.dash %} stroke-dasharray="{{ s.dash }}"{% endif %}/>
+      {% for p in s.points %}
+        <circle cx="{{ p.x|floatformat:1 }}" cy="{{ p.y|floatformat:1 }}" r="5" fill="{{ s.colour }}" stroke="#ffffff" stroke-width="2" tabindex="0">
+          <title>{{ s.name }}, posterior {{ p.low|floatformat:1 }}–{{ p.high|floatformat:1 }}: right {% widthratio p.accuracy 1 100 %}% of {{ p.sites }} site{{ p.sites|pluralize }} (mean posterior {{ p.pp|floatformat:3 }})</title>
+        </circle>
+      {% endfor %}
+    {% endfor %}
+    {% if c.series|length > 1 %}{% for s in c.series %}
+      {% if c.legend_side %}{# The key is the selector: a row per series; its × (class "hover": #}
+      {# left out of downloads) plots the others without it. #}
+      {% if s.remove %}<text class="hover legend-remove" x="{{ c.legend_x|add:-12 }}" y="{{ s.legend_y }}" dominant-baseline="middle" text-anchor="middle" font-size="15" fill="#5d6675"
+            role="button" tabindex="0" aria-label="Take {{ s.name }} off the plot"
+            hx-get="{{ s.remove }}" hx-target="#truth" hx-swap="outerHTML" hx-trigger="click, keyup[key=='Enter']"><title>Take this series off the plot</title>×</text>{% endif %}
+      <line x1="{{ c.legend_x }}" x2="{{ c.legend_x|add:22 }}" y1="{{ s.legend_y }}" y2="{{ s.legend_y }}" stroke="{{ s.colour }}" stroke-width="2.5"{% if s.dash %} stroke-dasharray="{{ s.dash }}"{% endif %}/>
+      <text x="{{ c.legend_x|add:28 }}" y="{{ s.legend_y }}" dominant-baseline="middle" font-size="13" fill="#1d2330"><title>{{ s.name }}</title>{{ s.name|truncatechars:44 }}</text>
+      {% elif s.dash or c.legend_below %}<line x1="{{ c.legend_x }}" x2="{{ c.legend_x|add:22 }}" y1="{{ s.legend_y }}" y2="{{ s.legend_y }}" stroke="{{ s.colour }}" stroke-width="2.5"{% if s.dash %} stroke-dasharray="{{ s.dash }}"{% endif %}/>
+      <text x="{{ c.legend_x|add:28 }}" y="{{ s.legend_y }}" dominant-baseline="middle" font-size="13" fill="#1d2330">{{ s.name }}</text>
+      {% else %}<rect x="{{ c.legend_x }}" y="{{ s.legend_y|add:-6 }}" width="12" height="12" rx="3" fill="{{ s.colour }}"/>
+      <text x="{{ c.legend_x|add:18 }}" y="{{ s.legend_y }}" dominant-baseline="middle" font-size="13" fill="#1d2330">{{ s.name }}</text>{% endif %}
+    {% endfor %}{% endif %}
+  </svg>
+  <details class="usage-table">
+    <summary>The bins as a table</summary>
+    <table class="results">
+      <thead><tr><th class="label">Series</th><th>Posterior</th><th>Sites</th><th>Mean posterior</th><th>Accuracy</th></tr></thead>
+      <tbody>{% for s in c.series %}{% for p in s.points %}
+        <tr><td class="label">{{ s.name }}</td><td>{{ p.low|floatformat:1 }}–{{ p.high|floatformat:1 }}</td><td>{{ p.sites }}</td><td>{{ p.pp|floatformat:3 }}</td><td>{{ p.accuracy|floatformat:3 }}</td></tr>
+      {% endfor %}{% endfor %}</tbody>
+    </table>
+  </details>
+</figure>

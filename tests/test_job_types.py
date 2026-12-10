@@ -215,3 +215,21 @@ def test_my_jobs_says_what_each_job_was_made_of(client: Client, fake_storage: Fa
     assert line in page
     old.refresh_from_db()
     assert old.params["sequence_count"] == 2
+
+
+def test_composition_reads_aligners_stored_as_a_string() -> None:
+    """`manage.py submit_job` stored `aligners` and `tree_builders` as comma-separated
+    strings, not lists. Iterating one walks it character by character, so a job's row
+    said "27 alignments" (the length of "mafft,muscle,clustalo,prank"). The command now
+    stores lists; the readers still accept the older string form."""
+    from phylobot.job_types import composition
+
+    params = {
+        "stop_after": "ancestors", "aligners": "mafft,muscle,clustalo,prank",
+        "tree_builders": "iqtree", "modelfinder": True, "sequence_count": 95,
+    }  # fmt: skip
+    made = composition(params)
+    assert made is not None
+    assert made.text == "95 sequences · 4 alignments × 1 model"
+    assert "Alignments: MAFFT, MUSCLE, Clustal Omega, PRANK" in made.details
+    assert composition(params | {"aligners": ["mafft", "muscle", "clustalo", "prank"]}) == made

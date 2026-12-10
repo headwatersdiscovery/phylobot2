@@ -2,6 +2,7 @@
 export and downloads, and taking the selection into a new job."""
 
 import csv
+import dataclasses
 import io
 import re
 from typing import Any
@@ -267,7 +268,7 @@ def test_use_in_a_new_job(client: Client) -> None:
     assert use
     url = use.group(1).replace("&amp;", "&")
     job_page = client.get(url).content.decode()
-    assert "Step 2 holds 63 sequences from" in job_page
+    assert "Step 3 holds 63 sequences from" in job_page
     textarea = re.search(r"<textarea[^>]*>(.*?)</textarea>", job_page, re.S)
     assert textarea and textarea.group(1).count("&gt;") == 63
     assert "Yarrowia" not in textarea.group(1)  # removed by the 70% coverage filter
@@ -290,8 +291,32 @@ def test_real_search_downloads_and_job(client: Client, finished: HomologSearch) 
     page = " ".join(
         client.get(f"/jobs/new/?homologs={finished.id}&min_coverage=55").content.decode().split()
     )
-    assert "Step 2 holds 627 sequences from Ime2" in page
+    assert "Step 3 holds 627 sequences from Ime2" in page
     assert "more than your limit of 500" in page
+
+
+def test_a_search_that_missed_the_query_gets_it_added(
+    client: Client, finished: HomologSearch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A clustered database keeps one representative per cluster, so the query need not be
+    # among the hits (human HBB in NCBI ClusteredNR): the review adds it, kept by default.
+    result = searches.result(finished)
+    hits = [h for h in result.hits if not filters.is_query_hit(h)]
+    assert len(hits) == len(result.hits) - 1
+    monkeypatch.setattr(searches, "result", lambda _: dataclasses.replace(result, hits=hits))
+    query = "?max_evalue=1e-05&min_coverage=70&min_identity=30&max_identity=90"
+    page = client.get(f"/homologs/{finished.id}/{query}").content.decode()
+    assert "Use these 63 sequences in a new job" in page  # 62 + the added query
+    # The funnel counts the search's hits; the query joins at the last stage.
+    assert counts(page)[0] == "999" and counts(page)[-1] == "63"
+    assert "added: not among the search" in page and page.count('class="pick"') == 1000
+    got = client.get(f"/homologs/{finished.id}/download/selected/{query}").content.decode()
+    assert got.count(">") == 63 and ">query your query sequence query\n" + "M" * 30 in got
+    prefill = client.get(f"/jobs/new/?homologs={finished.id}&{query[1:]}").content.decode()
+    assert "M" * 30 in prefill
+    # Unticked, it is left out like a self-hit.
+    dropped = client.get(f"/homologs/{finished.id}/download/selected/{query}&exclude=query")
+    assert dropped.content.decode().count(">") == 62
 
 
 def test_others_cannot_download_or_prefill(client: Client, finished: HomologSearch) -> None:

@@ -182,6 +182,19 @@ def save_targets(
     return redirect(back_to(request, job))
 
 
+# A part of a combination's name longer than this may still wrap inside (an uploaded
+# alignment's file name, say), so one name cannot widen the table.
+WHOLE_PART = 24
+
+
+def label_parts(label: str) -> list[tuple[str, bool]]:
+    """A combination's name ("Clustal Omega × IQ-TREE × LG+C20+F+G4") cut after each
+    separator, each part with whether to keep it on one line: the table's narrow
+    column then wraps between aligner, tree and model, never inside "IQ-TREE"."""
+    parts = re.split(r"(?<= [×·]) ", label)
+    return [(part, len(part) <= WHOLE_PART) for part in parts]
+
+
 def summary_of(job: Job) -> dict[str, Any]:
     """The job's summary.json, or {} if it has none (an unfinished or purged job)."""
     try:
@@ -198,6 +211,19 @@ class Loaded:
     template: str
     dists: list[list[tuple[str, float]]] | None
     alignment: dict[str, str]  # the combination's extant rows, the template's columns
+    called: str = ""  # the user's name for this ancestor (`ancestor_names`), or ""
+
+    def label(self, node: str) -> str:
+        """ "AncBeta (Node25)", or the node alone: as every viewer names a node."""
+        return f"{self.called} ({node})" if self.called else node
+
+    def short(self, node: str) -> str:
+        """The name alone where there is one: for narrow places (viewer rows, chips)."""
+        return self.called or node
+
+
+def node_label(data: Loaded | None, node: str) -> str:
+    return data.label(node) if data is not None else node
 
 
 def load_targets(job: Job, targets: list[dict[str, Any]], base: Any = None) -> list[Loaded | None]:
@@ -206,10 +232,15 @@ def load_targets(job: Job, targets: list[dict[str, Any]], base: Any = None) -> l
     one), then each combination and version is read from that listing
     (`AncestorSelection.other`); only an exact match counts, never a fallback, which
     would show another ancestor."""
+    from phylobot import ancestor_names  # imports analog_views, which imports this module
     from phylobot.views import select_ancestor  # views imports this module
 
     if base is None and targets:
         base = select_ancestor(job, {})
+    # Users' names for the ancestors, per combination, through the job's ancestor map; the
+    # map is read only when the job has names at all.
+    named = base is not None and ancestor_names.exist(job)
+    called: dict[str, dict[str, ancestor_names.Named]] = {}
     selections: dict[tuple[str, str], Any] = {}
     alignments: dict[str, dict[str, str]] = {}
     loaded: list[Loaded | None] = []
@@ -235,7 +266,10 @@ def load_targets(job: Job, targets: list[dict[str, Any]], base: Any = None) -> l
             alignments[key] = (
                 ancestors.parse_fasta(selection.read("alignment.fasta")) if present else {}
             )
-        loaded.append(Loaded(template, dists, alignments[key]))
+        if named and key not in called:
+            called[key] = ancestor_names.for_selection(base, key)
+        found = called.get(key, {}).get(node)
+        loaded.append(Loaded(template, dists, alignments[key], found.name if found else ""))
     return loaded
 
 
@@ -333,7 +367,10 @@ def target_rows(
             "key_json": json.dumps([key, node, version]),
             "combination": key,
             "combination_label": combo.get("label", key),
+            "combination_parts": label_parts(combo.get("label", key)),
             "node": node,
+            "called": data.called if data is not None else "",
+            "node_label": node_label(data, node),
             "version": version,
             "version_label": ancestors.version_label(version),
             "version_short": ancestors.short_version_label(version),
@@ -349,12 +386,13 @@ def target_rows(
             row |= {
                 "map": site_map,
                 "length_warning": in_range.check(site_map.length) if in_range else None,
-                "fasta": site_map.fasta(f"{node} {combo.get('label', key)} {version}"),
+                "fasta": site_map.fasta(f"{data.short(node)} {combo.get('label', key)} {version}"),
                 "map_url": f"{sequence_url}?{urlencode(here | {'version': version})}",
             }
-            label = node if version == ancestors.ORIGINAL else f"{node} · {version}"
+            short = data.short(node)
+            label = short if version == ancestors.ORIGINAL else f"{short} · {version}"
             row["short_label"] = label  # as the viewers' row labels name it
-            title = f"{node} · {row['combination_label']} · {row['version_label']}"
+            title = f"{data.label(node)} · {row['combination_label']} · {row['version_label']}"
             aligner = combo.get("aligner", key)
             entries.append(
                 library_glyphs.Entry(
@@ -530,8 +568,28 @@ def posted_design(request: HttpRequest, record: Library, threshold: float) -> li
     design = library.design_from(record.spec, threshold)
     axes = design.axes
     get = request.GET
-    if "samples" in get:
-        axes = dataclasses.replace(axes, samples=library.clamp_int(get.get("samples"), 0, 10_000))
+    # Draws per ancestor: a number, or Fill (as many as the wells allow). The buttons beside
+    # the number are presets: Fill posts `fill_preset`, a number `samples_preset`. The form
+    # carries the mode in a hidden `draws`, which library.js sets to "fixed" when a number
+    # is typed. Under Fill the number field shows what Fill drew, so it is not read back;
+    # an address with `samples` but no `draws` predates Fill and means that number.
+    if "fill_preset" in get:
+        axes = dataclasses.replace(axes, fill=True)
+    elif "samples_preset" in get:
+        preset = library.clamp_int(get.get("samples_preset"), 0, 10_000)
+        axes = dataclasses.replace(axes, samples=preset, fill=False)
+    else:
+        if "draws" in get:
+            axes = dataclasses.replace(axes, fill=get.get("draws") == "fill")
+        elif "samples" in get:
+            axes = dataclasses.replace(axes, fill=False)
+        if "samples" in get and not axes.fill:
+            samples = library.clamp_int(get.get("samples"), 0, 10_000)
+            axes = dataclasses.replace(axes, samples=samples)
+    if "draw_sites" in get:
+        axes = dataclasses.replace(
+            axes, draw_sites=library.clamp_int(get.get("draw_sites"), 0, library.MAX_DRAW_SITES)
+        )
     if "subs" in get:
         axes = dataclasses.replace(
             axes, max_substitutions=library.clamp_int(get.get("subs"), 0, library.MAX_SUBSTITUTIONS)
@@ -578,6 +636,11 @@ def design_context(
     if loaded is None:
         loaded = load_targets(job, record.targets)
     targets, urls = design_targets(job, record, threshold, loaded)
+    # `design_targets` numbers targets from 1, in the library's order: their names.
+    from_labels = {
+        index: node_label(data, library.target_key(entry)[1])
+        for index, (entry, data) in enumerate(zip(record.targets, loaded, strict=True), start=1)
+    }
     plain_strategies, advanced_strategies, advanced_open = library.strategy_choices(design.strategy)
     out: dict[str, Any] = {
         "design": design,
@@ -591,6 +654,7 @@ def design_context(
         "advanced_strategies": advanced_strategies,
         "advanced_open": advanced_open,
         "sample_presets": library.SAMPLE_PRESETS,
+        "draw_site_choices": library.DRAW_SITE_CHOICES,
         "max_substitutions": library.MAX_SUBSTITUTIONS,
         "max_budget": library.MAX_BUDGET,
         # The slider reaches 192 by default (twice the budget once it is set higher); the
@@ -604,13 +668,21 @@ def design_context(
     }
     if not targets:
         return out
-    candidates = library.count_candidates(targets, design.axes)
+    candidates = library.count_candidates(targets, design.axes, design.budget)
     out["candidates"] = candidates
     if candidates > library.CANDIDATE_LIMIT:
         out["too_many"] = candidates
         return out
     seed = record.spec.get("seed", 0)
-    members = library.reduce(library.generate(targets, design.axes, seed=seed))
+    generated = library.generate(targets, design.axes, seed=seed, budget=design.budget)
+    # What was made, which under "fill" can differ from the estimate a little: a protein
+    # two ancestors share is one well, and the other ancestor draws one more.
+    out["candidates"] = len(generated)
+    drawn = [
+        sum(1 for c in generated if c.kind == "sample" and c.source.key == t.source.key)
+        for t in targets
+    ]
+    members = library.reduce(generated)
     # The job's default gap method leads the controls, so a small library holds the
     # masked ancestor the user would have ordered, not the unmasked one.
     preferred = gaps.default_methods(bool(job.params.get("outgroup")))
@@ -618,6 +690,9 @@ def design_context(
         members, budget=design.budget, strategy=design.strategy, preferred_gaps=preferred
     )
     chosen = {id(m) for m in picked.members}
+    # Under "fill", wells left empty: an ancestor with few uncertain sites runs out of
+    # distinct draws (one site has only so many alternatives) before its share is full.
+    short = max(design.budget - len(picked.members), 0) if design.axes.fill else 0
     coverage = library.coverage(picked.members, targets, threshold=design.axes.threshold)
     by_source = {t.source.key: t for t in targets}
     in_range = library_glyphs.extant_range(extant_lengths(loaded))
@@ -636,6 +711,7 @@ def design_context(
             "mean_pp": member.mean_posterior(target) if target else None,
             "length_warning": in_range.check(member.length) if in_range else None,
             "source_url": urls.get(member.source.key, ""),
+            "from_label": from_labels.get(member.source.combination, member.source.node),
             "anchor": f"member-{number}",  # its row in the table and in the viewer
         })  # fmt: skip
     rows.sort(key=lambda r: (not r["picked"],))  # the selected set first, order kept
@@ -662,8 +738,31 @@ def design_context(
         "selection": picked,
         "coverage": coverage,
         "dropped": picked.dropped,
+        "draws_short": short,
+        # Under Fill, the number box shows the draws Fill made (the most any ancestor got)
+        # and the line beneath says how the wells were shared.
+        "fill_draws": max(drawn, default=0),
+        "fill_note": fill_sentence(library.shares(targets, design.axes, design.budget), drawn),
     }
     return out
+
+
+def listed(numbers: list[int]) -> str:
+    """ "25, 25, 24 and 24" """
+    words = [str(n) for n in numbers]
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + f" and {words[-1]}"
+
+
+def fill_sentence(shares: list[int], drawn: list[int]) -> str:
+    """What Fill did: "18 each: 20 wells per ancestor, its controls first", or, where
+    the ancestors' shares or draws differ, both lists in the library's order."""
+    if not shares:
+        return ""
+    if len(set(shares)) == 1 and len(set(drawn)) == 1:
+        each = shares[0]
+        wells = f"{each} well{'s' if each != 1 else ''}"
+        return f"{drawn[0]} each: {wells} per ancestor, its controls first"
+    return f"Wells per ancestor {listed(shares)}; after each one's controls, {listed(drawn)} draws"
 
 
 @require_POST
@@ -704,6 +803,8 @@ def design_from_post(request: HttpRequest) -> library.Design:
             max_substitutions=library.clamp_int(
                 request.POST.get("subs"), 0, library.MAX_SUBSTITUTIONS
             ),
+            fill=request.POST.get("draws") == "fill",
+            draw_sites=library.clamp_int(request.POST.get("draw_sites"), 0, library.MAX_DRAW_SITES),
         ),
         budget=library.clamp_int(request.POST.get("budget"), 1, library.MAX_BUDGET),
         strategy=strategy if strategy in library.STRATEGIES else library.DEFAULT_STRATEGY,
@@ -733,6 +834,7 @@ def export_rows(
             combination=key,
             label=combo.get("label", key),
             node=node,
+            called=data.called,
             version=version,
             version_label=ancestors.version_label(version),
             short_label=ancestors.short_version_label(version),
@@ -938,7 +1040,7 @@ def library_page(request: HttpRequest, job_id: str, library_id: str) -> HttpResp
             [
                 (
                     r["short_label"],
-                    f"{r['node']} ({r['combination_label']}, {r['version_label']})",
+                    f"{r['node_label']} ({r['combination_label']}, {r['version_label']})",
                     r["map"].length,
                 )
                 for r in rows

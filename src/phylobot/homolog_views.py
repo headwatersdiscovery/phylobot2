@@ -8,13 +8,14 @@ failed, the review when it finished.
 The review works the same for a real search and a saved example (a `Review`): filters
 (with sliders), hand-picked includes and excludes, histograms, the selected and
 not-selected hits, FASTA downloads, and "use these sequences in a new job", which opens
-the New Job page with step 2 filled in. All review state lives in the query string, so
+the New Job page with its Sequences step filled in. All review state lives in the query string, so
 every view (and download) has a shareable URL and nothing is stored until a job is.
 """
 
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -25,7 +26,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from phylobot import searches
+from phylobot import drafts, searches
 from phylobot.forms import HomologFilterForm, HomologSearchForm, SequenceLookupForm
 from phylobot.homologs import examples as homolog_examples
 from phylobot.homologs import export
@@ -35,7 +36,7 @@ from phylobot.homologs import plots as homolog_plots
 from phylobot.homologs import remote as homolog_remote
 from phylobot.homologs import sources as homolog_sources
 from phylobot.homologs.hits import Hit, SearchResult
-from phylobot.models import HomologSearch
+from phylobot.models import HomologSearch, JobDraft
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,26 @@ class Review:
     download_url: Callable[[str], str]  # "selected", "all" or "raw" -> its URL
     raw: Callable[[], bytes]  # the service's raw result
     job_param: tuple[str, str]  # what the New Job page is told to load: (name, value)
+    query: Callable[[], str] = lambda: ""  # the query's residues ("" if unknown)
+
+    @cached_property
+    def query_added(self) -> bool:
+        """Whether the search did not return the query, so the review adds it as a row
+        of its own (homolog_filters.with_query): a clustered database returns one
+        representative per cluster, which need not be the query."""
+        return not homolog_filters.query_ids(self.result.hits) and bool(self.query())
+
+    @cached_property
+    def hits(self) -> list[Hit]:
+        """The hits to review: the search's, plus the query when it added it."""
+        if self.query_added:
+            return homolog_filters.with_query(self.result.hits, self.result.query_length)
+        return self.result.hits
+
+    def sequences(self) -> dict[str, str]:
+        """Full-length sequences by hit ID, the added query's too."""
+        found = self.load_sequences()
+        return {homolog_filters.QUERY_ID: self.query(), **found} if self.query_added else found
 
 
 def example_review(key: str) -> Review:
@@ -83,6 +104,7 @@ def example_review(key: str) -> Review:
         download_url=lambda which: reverse("homolog_example_download", args=[key, which]),
         raw=lambda: homolog_examples.raw(key),
         job_param=("homologs_example", key),
+        query=lambda: homolog_examples.query(key),
     )
 
 
@@ -98,7 +120,19 @@ def search_review(search: HomologSearch) -> Review:
         download_url=lambda which: reverse("homolog_search_download", args=[search.id, which]),
         raw=lambda: storage.read_bytes(search.result_key),
         job_param=("homologs", str(search.id)),
+        query=lambda: search_query(search),
     )
+
+
+def search_query(search: HomologSearch) -> str:
+    """The search's query residues, as it was sent ("" if they cannot be read)."""
+    from phylobot import storage
+
+    try:
+        return homolog_remote.clean_query(storage.read_bytes(search.query_key).decode()).residues
+    except Exception:
+        logger.warning("search %s: could not read its query", search.id, exc_info=True)
+        return ""
 
 
 @dataclass
@@ -164,8 +198,9 @@ def state_query(
 
 def select(review: Review, state: State) -> homolog_filters.Selection:
     return homolog_filters.select(
-        review.result.hits, state.settings, state.include, state.exclude, state.base,
-        always=homolog_filters.query_ids(review.result.hits),
+        review.hits, state.settings, state.include, state.exclude, state.base,
+        always=homolog_filters.query_ids(review.hits),
+        added=frozenset({homolog_filters.QUERY_ID}) if review.query_added else frozenset(),
     )  # fmt: skip
 
 
@@ -185,15 +220,22 @@ def hit_rows(review: Review, state: State, selection: homolog_filters.Selection
     kept_ids = {h.id for h in selection.by_filters}
     included = {h.id for h in selection.included}
     excluded = {h.id for h in selection.excluded}
-    have = set(review.load_sequences())
+    have = set(review.sequences())
 
     def row(rank: int, hit: Hit) -> dict[str, Any]:
         # The query is kept by default (homolog_filters.is_query_hit); it shows as the query,
         # not as a hand-pick, unless the user has unticked it (then it is an exclude).
         is_query = hit.id in selection.always and hit.id not in excluded
+        added = review.query_added and hit.id == homolog_filters.QUERY_ID
         picked = "included" if hit.id in included else "excluded" if hit.id in excluded else ""
         choice = "" if is_query else picked
-        if is_query:
+        if is_query and added:
+            reason = ""
+            notes = [
+                f"the query sequence, added: the search did not return it "
+                f"({review.result.database} need not hold it exactly)"
+            ]
+        elif is_query:
             reason, notes = "", ["the query sequence (kept despite the identity filter)"]
         else:
             reason = "" if hit.id in kept_ids else homolog_filters.reason(hit, state.settings)
@@ -203,7 +245,8 @@ def hit_rows(review: Review, state: State, selection: homolog_filters.Selection
         return {
             "rank": rank,
             "hit": hit,
-            "link": hit_link(review.service, hit.id),
+            "link": "" if added else hit_link(review.service, hit.id),
+            "added": added,
             "selected": hit.id in selected_ids,
             "default": hit.id in selection.default,  # what a tick is measured against
             "choice": choice,
@@ -214,6 +257,8 @@ def hit_rows(review: Review, state: State, selection: homolog_filters.Selection
         }
 
     rows = [row(rank, hit) for rank, hit in enumerate(review.result.hits, 1)]
+    if review.query_added:  # rank 0: BLAST's own ranks stay as they were
+        rows.insert(0, row(0, review.hits[0]))
     key = state.sort.lstrip("-")
     if key and key != "rank":
         by: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -233,10 +278,11 @@ def hit_rows(review: Review, state: State, selection: homolog_filters.Selection
     return rows
 
 
-def review_context(review: Review, state: State) -> dict[str, Any]:
-    """The review panel: filters, counts, histograms, the hit tables and the actions."""
+def review_context(review: Review, state: State, draft: JobDraft | None = None) -> dict[str, Any]:
+    """The review panel: filters, counts, histograms, the hit tables and the actions.
+    With a New Job draft (phylobot.drafts), "Use these sequences" returns to it."""
     selection = select(review, state)
-    have = set(review.load_sequences())
+    have = set(review.sequences())
     rows = hit_rows(review, state, selection)
     query = state_query(review, state, selection)
     usable = sum(1 for h in selection.selected if h.id in have)
@@ -261,7 +307,8 @@ def review_context(review: Review, state: State) -> dict[str, Any]:
             which: f"{review.download_url(which)}?{query}"
             for which in ("selected", "all", "raw", "csv")
         },
-        "use_url": f"{reverse('submit')}?{job_name}={quote(job_value)}&{query}",
+        "use_url": f"{reverse('submit')}?{job_name}={quote(job_value)}&{query}"
+        + (f"&draft={draft.id}" if draft is not None else ""),
         "reset_url": f"{review.panel_url}?{state_query(review, state, selection, choices=False)}",
     }
 
@@ -278,7 +325,7 @@ SORT_COLUMNS = [
 def render_review(
     request: HttpRequest, review: Review, context: dict[str, Any], template: str
 ) -> HttpResponse:
-    context |= review_context(review, read_state(request.GET))
+    context |= review_context(review, read_state(request.GET), context.get("draft"))
     if request.headers.get("HX-Request"):
         return render(request, "phylobot/_homolog_filters.html", context)
     return render(request, template, context)
@@ -293,6 +340,8 @@ def homologs(request: HttpRequest) -> HttpResponse:
     opens here). A submitted search is queued for run_searches and followed on its page."""
     user = current_user(request)
     mode = settings.PHYLOBOT_MODE
+    # Come from New Job's Find Homologs step: its draft, which a search started here goes back to.
+    draft = drafts.owned(user, request.POST.get("draft") or request.GET.get("draft") or "")
     form = HomologSearchForm(
         request.POST if request.method == "POST" else None,
         mode=mode,
@@ -312,6 +361,9 @@ def homologs(request: HttpRequest) -> HttpResponse:
         except (searches.LimitError, homolog_remote.SearchError) as exc:
             form.add_error(None, str(exc))
         else:
+            if draft is not None:
+                search.draft = draft
+                search.save(update_fields=["draft"])
             return redirect("homolog_search", search_id=search.id)
     key = request.GET.get("example", "")
     if key:  # links from before examples had their own page
@@ -328,6 +380,7 @@ def homologs(request: HttpRequest) -> HttpResponse:
         "examples": example_rows(),
         "local_mode": mode == "local",
         "searches": HomologSearch.objects.for_user(user)[:50],
+        "draft": draft,
     }
     return render(request, "phylobot/homologs.html", context)
 
@@ -415,6 +468,7 @@ def homolog_example(request: HttpRequest, key: str) -> HttpResponse:
     context: dict[str, Any] = {
         "saved_example": homolog_examples.EXAMPLES[key],
         "saved_example_key": key,
+        "draft": drafts.owned(current_user(request), request.GET.get("draft", "")),
     }
     return render_review(request, review, context, "phylobot/homolog_search.html")
 
@@ -438,7 +492,7 @@ def own_search(request: HttpRequest, search_id: str) -> HomologSearch:
 def homolog_search(request: HttpRequest, search_id: str) -> HttpResponse:
     """One search: its progress while it waits at the service, then the review."""
     search = own_search(request, search_id)
-    context = search_context(search)
+    context = search_context(search) | {"draft": linked_draft(request, search)}
     if search.status == HomologSearch.Status.SUCCEEDED:
         try:
             review = search_review(search)
@@ -448,6 +502,16 @@ def homolog_search(request: HttpRequest, search_id: str) -> HttpResponse:
         else:
             return render_review(request, review, context, "phylobot/homolog_search.html")
     return render(request, "phylobot/homolog_search.html", context)
+
+
+def linked_draft(request: HttpRequest, search: HomologSearch) -> JobDraft | None:
+    """The New Job draft this search goes back to: the one it is opened from (remembered,
+    so the review's own links and a later visit keep it), else the one it last had."""
+    asked = drafts.owned(request.user, request.GET.get("draft", ""))
+    if asked is not None and search.draft_id != asked.id:
+        search.draft = asked
+        search.save(update_fields=["draft"])
+    return asked or search.draft
 
 
 @require_GET
@@ -541,8 +605,8 @@ def download(request: HttpRequest, review: Review, which: str) -> HttpResponse:
     elif which in ("selected", "all"):
         hits = select(review, read_state(request.GET)).selected
         if which == "all":
-            hits = review.result.hits
-        fasta, _ = export.to_fasta(hits, review.load_sequences())
+            hits = review.hits
+        fasta, _ = export.to_fasta(hits, review.sequences())
         response = HttpResponse(fasta, content_type="text/plain; charset=utf-8")
         filename = f"{stem or 'search'}.{which}.fasta"
     elif which == "csv":
@@ -591,7 +655,7 @@ def homolog_example_download(request: HttpRequest, key: str, which: str) -> Http
 
 
 def job_prefill(request: HttpRequest) -> dict[str, Any] | None:
-    """For the New Job page: the selected hits as step 2's sequences, when it is opened
+    """For the New Job page: the selected hits as the Sequences step's text, when it is opened
     with ?homologs=<search> or ?homologs_example=<key> (plus the review's state). The
     sequences then go through the normal form and its validation; nothing is submitted."""
     if "homologs" in request.GET:
@@ -604,7 +668,7 @@ def job_prefill(request: HttpRequest) -> dict[str, Any] | None:
     else:
         return None
     selection = select(review, read_state(request.GET))
-    fasta, missing = export.to_fasta(selection.selected, review.load_sequences())
+    fasta, missing = export.to_fasta(selection.selected, review.sequences())
     return {
         "fasta": fasta,
         # each hit's taxid, for the reconciliation block's species table (species_web)

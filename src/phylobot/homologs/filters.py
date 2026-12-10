@@ -90,6 +90,25 @@ def query_ids(hits: list[Hit]) -> frozenset[str]:
     return frozenset(h.id for h in hits if is_query_hit(h))
 
 
+# A clustered database (NCBI ClusteredNR, UniRef90) returns one representative per cluster,
+# so the query itself may be missing (human HBB in ClusteredNR: best 100% identity over 87%).
+# The review then adds the query as a row of its own, so it is still kept by default.
+QUERY_ID = "query"
+
+
+def query_row(query_length: int) -> Hit:
+    """The query as a hit, for a search that did not return it (no BLAST figures)."""
+    return Hit(
+        id=QUERY_ID, name="your query sequence", taxon="", taxid=None, members=None,
+        length=query_length, evalue=0.0, bits=0.0, identity=100.0, coverage=100.0,
+    )  # fmt: skip
+
+
+def with_query(hits: list[Hit], query_length: int) -> list[Hit]:
+    """The hits, with the query added first unless one of them already is it."""
+    return hits if query_ids(hits) else [query_row(query_length), *hits]
+
+
 MAX_CHOICES = 5000  # hand-picked includes + excludes honoured in one selection
 
 
@@ -122,14 +141,17 @@ def select(
     exclude: list[str],
     base: str = "filters",
     always: frozenset[str] = frozenset(),
+    added: frozenset[str] = frozenset(),
 ) -> Selection:
     """Apply the filters, then the user's choices: from the filters' hits (or every hit,
     or none, as `base` says), add `include` and remove `exclude`. IDs not among the
     hits are ignored, as are ticks that agree with the base (they change nothing).
     `always` names hits kept by default on top of the filters (the query, `query_ids`);
     they go into the base like filter-kept hits, so a tick removing one is an exclude and
-    the user can still drop it. "Select none" starts from nothing, query included."""
-    kept, stages = apply(hits, settings)
+    the user can still drop it. "Select none" starts from nothing, query included.
+    `added` names rows that are not search results (the query added by `with_query`): the
+    filter stages count the search's hits only, and the query joins at the last stage."""
+    kept, stages = apply([h for h in hits if h.id not in added], settings)
     kept_ids = {h.id for h in kept}
     if base not in BASES:
         base = "filters"

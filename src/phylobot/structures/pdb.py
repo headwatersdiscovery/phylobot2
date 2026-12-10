@@ -17,6 +17,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
+
 MAX_BYTES = 25 * 1024 * 1024
 MAX_RESIDUES = 20000
 MAX_CHAINS = 200
@@ -179,7 +181,26 @@ def _tokens(line: str) -> list[str]:
     ]
 
 
-def _parse_cif(text: str) -> Parsed:
+@dataclass(frozen=True)
+class _CifTable:
+    title: str
+    lines: list[str]
+    start: int  # the first row of `_atom_site`
+    width: int  # values per row
+    column: dict[str, int]
+
+    def first(self, *wanted: str) -> int | None:
+        return next((self.column[name] for name in wanted if name in self.column), None)
+
+    def rows(self) -> Any:
+        """The table's rows, as tokens, of the right width; ends at the table's end."""
+        for line in self.lines[self.start :]:
+            if not line or line[0] in "#_" or line.startswith(("loop_", "data_")):
+                return
+            yield line
+
+
+def _cif_table(text: str) -> _CifTable:
     lines = text.splitlines()
     title = ""
     names: list[str] = []
@@ -202,34 +223,33 @@ def _parse_cif(text: str) -> Parsed:
                 j += 1
             start = j
             break
-    column = {name: i for i, name in enumerate(names)}
+    return _CifTable(title, lines, start, len(names), {name: i for i, name in enumerate(names)})
 
-    def first(*wanted: str) -> int | None:
-        return next((column[name] for name in wanted if name in column), None)
 
+def _parse_cif(text: str) -> Parsed:
+    table = _cif_table(text)
+    title, first = table.title, table.first
     atom_at = first("label_atom_id", "auth_atom_id")
     comp_at = first("auth_comp_id", "label_comp_id")
     chain_at = first("auth_asym_id", "label_asym_id")
     number_at = first("auth_seq_id", "label_seq_id")
-    xyz_at = [column.get(f"Cartn_{axis}") for axis in "xyz"]
+    xyz_at = [table.column.get(f"Cartn_{axis}") for axis in "xyz"]
     if None in (atom_at, comp_at, chain_at, number_at, *xyz_at):
         return Parsed(title[:300], (), CIF)
     assert atom_at is not None and comp_at is not None and chain_at is not None
     assert number_at is not None
     group_at, b_at, model_at = (
-        column.get("group_PDB"),
-        column.get("B_iso_or_equiv"),
-        column.get("pdbx_PDB_model_num"),
+        table.column.get("group_PDB"),
+        table.column.get("B_iso_or_equiv"),
+        table.column.get("pdbx_PDB_model_num"),
     )
     reader = _Reader(icodes=False)
     model = None
-    for line in lines[start:]:
-        if not line or line[0] in "#_" or line.startswith(("loop_", "data_")):
-            break
+    for line in table.rows():
         if "CA" not in line:
             continue  # only C-alphas are wanted: most rows are never split
         row = _tokens(line)
-        if len(row) != len(names) or row[atom_at] != "CA":
+        if len(row) != table.width or row[atom_at] != "CA":
             continue
         if model_at is not None:
             if model is None:
@@ -256,3 +276,145 @@ def parse(data: bytes) -> Parsed:
     if not parsed.chains:
         raise StructureError("no protein chain was found (is this a PDB or mmCIF file?)")
     return parsed
+
+
+# ---------------------------------------------------------------------------------------
+# Every atom, for the structure's geometry (structures.environment)
+
+WATER = frozenset({"HOH", "WAT", "DOD", "H2O", "TIP", "TIP3", "SOL"})
+NUCLEIC = frozenset({"A", "C", "G", "U", "T", "I", "DA", "DC", "DG", "DT", "DU", "DI", "N"})
+MAX_ATOMS = 400_000
+ELEMENTS = frozenset("C N O S SE P FE ZN MG CA MN CU CO NI K NA CL BR I F CD HG B SI".split())
+
+
+@dataclass(frozen=True)
+class Atoms:
+    """Heavy atoms of the first model: protein atoms keyed to the page's residues, and
+    everything else that is not water as groups ("ligands": small molecules, ions, and
+    nucleic-acid chains as one group each)."""
+
+    xyz: Any  # numpy (n, 3)
+    element: tuple[str, ...]
+    residue: tuple[str, ...]  # per atom: pdb.key of its residue, or "" for a group's atom
+    chain: tuple[str, ...]  # per atom: its chain
+    group: tuple[str, ...]  # per atom: "" for protein, else the group's label ("HEM A142")
+    group_name: tuple[str, ...]  # per atom: the group's residue name ("HEM"), or ""
+
+
+def _element(given: str, atom_name: str) -> str:
+    element = given.strip().upper()
+    if not element:
+        letters = "".join(c for c in atom_name if c.isalpha()).upper()
+        element = letters[:1]
+    return element
+
+
+class _AtomReader:
+    def __init__(self, residues: set[str], icodes: bool) -> None:
+        self.residues = residues
+        self.icodes = icodes
+        self.xyz: list[tuple[float, float, float]] = []
+        self.element: list[str] = []
+        self.residue: list[str] = []
+        self.chain: list[str] = []
+        self.group: list[str] = []
+        self.group_name: list[str] = []
+        self.seen: set[tuple[str, int, str, str]] = set()
+
+    def add(self, chain: str, number: int, icode: str, comp: str, atom_name: str,
+            element: str, xyz: tuple[float, float, float]) -> None:  # fmt: skip
+        if not self.icodes:
+            icode = ""
+        if not (chain.isalnum() or chain == "_") or len(chain) > 4:
+            return
+        if (icode and not icode.isalnum()) or not comp.isalnum() or len(comp) > 5:
+            return
+        if element in ("H", "D") or comp in WATER:
+            return
+        if (chain, number, icode, atom_name) in self.seen:
+            return  # an alternate location: the first is kept
+        self.seen.add((chain, number, icode, atom_name))
+        if len(self.xyz) >= MAX_ATOMS:
+            raise StructureError(f"the structure has over {MAX_ATOMS} atoms")
+        key = f"{chain}:{number}{icode}"
+        if key in self.residues and comp in THREE_TO_ONE:
+            residue, group, name = key, "", ""
+        elif comp in NUCLEIC:
+            residue, group, name = "", f"nucleic acid {chain}", "nucleic acid"
+        else:
+            residue, group, name = "", f"{comp} {chain}{number}{icode}", comp
+        self.xyz.append(xyz)
+        self.element.append(element if element in ELEMENTS else "C")
+        self.residue.append(residue)
+        self.chain.append(chain)
+        self.group.append(group)
+        self.group_name.append(name)
+
+    def atoms(self) -> Atoms:
+        xyz = np.array(self.xyz, dtype=float).reshape(-1, 3)
+        return Atoms(xyz, tuple(self.element), tuple(self.residue), tuple(self.chain),
+                     tuple(self.group), tuple(self.group_name))  # fmt: skip
+
+
+def _atoms_pdb(text: str, reader: _AtomReader) -> None:
+    for line in text.splitlines():
+        record = line[:6]
+        if record == "ENDMDL":
+            break
+        if record not in ("ATOM  ", "HETATM"):
+            continue
+        try:
+            number = int(line[22:26])
+        except ValueError:
+            continue
+        atom_name = line[12:16].strip()
+        xyz = (_number(line[30:38]), _number(line[38:46]), _number(line[46:54]))
+        reader.add(
+            line[21:22].strip() or "_", number, line[26:27].strip(), line[17:20].strip().upper(),
+            atom_name, _element(line[76:78], atom_name), xyz,
+        )  # fmt: skip
+
+
+def _atoms_cif(text: str, reader: _AtomReader) -> None:
+    table = _cif_table(text)
+    first = table.first
+    atom_at = first("label_atom_id", "auth_atom_id")
+    comp_at = first("auth_comp_id", "label_comp_id")
+    chain_at = first("auth_asym_id", "label_asym_id")
+    number_at = first("auth_seq_id", "label_seq_id")
+    xyz_at = [table.column.get(f"Cartn_{axis}") for axis in "xyz"]
+    if None in (atom_at, comp_at, chain_at, number_at, *xyz_at):
+        return
+    assert atom_at is not None and comp_at is not None and chain_at is not None
+    assert number_at is not None
+    element_at, model_at = first("type_symbol"), first("pdbx_PDB_model_num")
+    model = None
+    for line in table.rows():
+        row = _tokens(line)
+        if len(row) != table.width:
+            continue
+        if model_at is not None:
+            if model is None:
+                model = row[model_at]
+            elif row[model_at] != model:
+                break
+        try:
+            number = int(row[number_at])
+        except ValueError:
+            continue  # a group without a number (some waters, branched sugars)
+        x, y, z = (_number(row[at]) for at in xyz_at if at is not None)
+        atom_name = row[atom_at]
+        element = _element(row[element_at] if element_at is not None else "", atom_name)
+        reader.add(row[chain_at], number, "", row[comp_at].upper(), atom_name, element, (x, y, z))
+
+
+def atoms(data: bytes, parsed: Parsed) -> Atoms:
+    """Every heavy atom of the first model; protein atoms belong to `parsed`'s residues."""
+    text = _text(data)
+    residues = {key(chain.id, r) for chain in parsed.chains for r in chain.residues}
+    reader = _AtomReader(residues, icodes=parsed.format != CIF)
+    if parsed.format == CIF:
+        _atoms_cif(text, reader)
+    else:
+        _atoms_pdb(text, reader)
+    return reader.atoms()

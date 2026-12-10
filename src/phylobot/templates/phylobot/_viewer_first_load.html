@@ -1,0 +1,5 @@
+{# A viewer's first load (views.first_load): HTMX asks for the viewer, which comes in #}
+{# place of this; without JavaScript, a link to the page drawn in one go. #}
+<div id="{{ first_load_id }}" hx-get="{{ loading_url }}" hx-trigger="load" hx-target="this" hx-swap="outerHTML">
+  <noscript><p><a href="{{ full_url }}">Show it</a></p></noscript>
+</div>

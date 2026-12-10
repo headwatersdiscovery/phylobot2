@@ -1,4 +1,5 @@
-// My usage: hover and keyboard read-outs for the server-drawn charts (phylobot.usage).
+// My usage and Work estimate: hover and keyboard read-outs for the server-drawn charts
+// (phylobot.usage, phylobot.work_chart).
 // Line charts: a column per point; the crosshair and a dot snap to it. Bars and
 // segments: the mark itself. The tooltip only repeats what the tables beneath show.
 (() => {
@@ -63,6 +64,7 @@
 
   // The filters apply as soon as they change; "Custom" shows its dates first.
   const form = document.getElementById("usage-filters");
+  if (!form) return;  // the Work estimate page has the charts without the filters
   const custom = form.querySelector(".usage-custom");
   form.addEventListener("change", (event) => {
     const el = event.target;

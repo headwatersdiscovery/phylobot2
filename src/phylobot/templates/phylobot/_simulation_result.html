@@ -17,18 +17,28 @@
             <td>{{ r.sequences }}</td>
             <td>{{ r.columns }}</td>
             <td>{% widthratio r.gaps 1 100 %}%</td>
-            <td class="files">{% for name, path in r.files.items %}<a href="{% url 'job_file' job.id path %}">{{ name }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</td>
+            <td class="files">{% for name, path in r.files.items %}<a href="{% url 'job_file' job.id path %}">{{ name }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}{% if r.alignment %} · <a href="{% url 'alignment_editor' r.alignment.id %}">View alignment</a>{% endif %}</td>
             <td class="actions">
-              {% if r.alignment %}<a href="{% url 'alignment_editor' r.alignment.id %}">View alignment</a> · {% endif %}
-              <a href="{% url 'submit' %}?simulation={{ job.id }}&amp;replicate={{ r.seed }}"
-                 title="Open the New Job page with this replicate's unaligned sequences">Use in a new job →</a>
+              {# Two ways to reconstruct a replicate's ancestors. Under the simulated #}
+              {# conditions: New Job prepared as a draft (simulation_views.reconstruct). From #}
+              {# the sequences alone: New Job with only them, every setting New Job's own. #}
+              <form method="post" action="{% url 'simulation_reconstruct' job.id r.seed %}" class="inline-form">{% csrf_token %}
+                <button type="submit" class="primary" title="New Job set up with what the simulation used: its true alignment and tree, its model fitted again, no tree search (and the aligner of the job it simulated on, beside the true alignment). You check it and submit.">Reconstruct Under Simulated Conditions</button></form>
+              <form method="get" action="{% url 'submit' %}" class="inline-form">
+                <input type="hidden" name="simulation" value="{{ job.id }}"><input type="hidden" name="replicate" value="{{ r.seed }}">
+                <button type="submit" title="New Job with only this replicate's unaligned sequences: alignment, tree and model all inferred again, with New Job's settings, as for real data.">Reconstruct From Sequences Alone</button></form>
             </td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
-    <p class="hint">Each replicate's true alignment is also in My alignments (marked
-      simulated), so a job can be given it in step 3.</p>
+    <p class="hint">Two ways to reconstruct a replicate's ancestors, each a job marked
+      simulated and linked here, so its page scores its ancestors against the true ones.
+      <b>Under Simulated Conditions</b>: the true alignment and tree and the simulation's model
+      (its values estimated again), no tree search: how good the posteriors are when
+      everything else is right. <b>From Sequences Alone</b>: only the sequences, everything
+      inferred again as for real data: what the whole pipeline recovers. Each replicate's
+      true alignment is also in My alignments (marked simulated).</p>
   {% elif job.status == "succeeded" %}
     <p class="hint">No replicates were written.</p>
   {% endif %}

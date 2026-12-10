@@ -1,12 +1,16 @@
 """The same ancestor across combinations (phylobot.analogs, phylobot.analog_views): the
 matching, the tree viewer's popovers, the ancestor viewer's comparison and "Add all"."""
 
+import csv
+import io
 import json
+import uuid
+from collections.abc import Mapping
 
 import pytest
 from django.test import Client
 
-from phylobot import analogs, jobs
+from phylobot import analog_views, analogs, jobs
 from phylobot.models import Job, Library
 from phylobot.modes import local_user
 from phylobot.pipeline import ancestor_map
@@ -119,20 +123,25 @@ def test_identity_counts_against_the_longer_ancestor() -> None:
     assert analogs.identity("", "", 0, 0).fraction == 0.0
 
 
-def finished_job(fake_storage: FakeStorage) -> Job:
+def finished_job(fake_storage: FakeStorage, ranks: Mapping[str, int | None] | None = None) -> Job:
+    """The job of TREES; every combination ranked 1 by BIC unless `ranks` says otherwise
+    (None: no rank, as a combination without a fit)."""
     job = Job.objects.create(
         owner=local_user(), name="analogs", params={"outgroup": ["e"], "gap_methods": []}
     )
     assert jobs.mark(job.id, Job.Status.RUNNING) and jobs.mark(job.id, Job.Status.SUCCEEDED)
     prefix = f"jobs/{job.id}/results/"
-    combos = []
+    combos: list[dict[str, object]] = []
     for key, (newick, rooted) in TREES.items():
         aligner, tree, model = key.split("/")
         combos.append(
             {"key": key, "aligner": aligner, "tree": tree, "model": model,
-             "aligner_label": aligner.upper(), "model_label": model, "rank_bic": 1,
+             "aligner_label": aligner.upper(), "model_label": model,
              "label": f"{aligner.upper()} · IQ-TREE · {model}"}
         )  # fmt: skip
+        rank = (ranks or {}).get(key, 1)
+        if rank is not None:
+            combos[-1]["rank_bic"] = rank
         rows = ANCESTORS[key]
         posteriors = "node\tsite\tK\tL\tM\tR\n" + "".join(
             f"{node}\t{site}\t" + "\t".join("1.0" if s == c else "0.0" for s in "KLMR") + "\n"
@@ -234,3 +243,248 @@ def test_add_all_puts_every_analog_in_the_library(
     assert client.post(url, data | {"node": "Node99"}).status_code == 404
     assert client.post(url, data | {"combination": "x/y/z"}).status_code == 404
     assert client.post(url, data | {"gaps": "fitch"}).status_code == 404
+
+
+# MAFFT has two models, WAG the worse by BIC; MUSCLE one.
+RANKED = {LG: 1, WAG: 2, MUSCLE: 1}
+
+
+def best_counts(page: str) -> dict[str, int]:
+    """The tree viewer's {ancestor: reconstructions "best of each alignment" adds}."""
+    marker = 'id="tree-select-best" type="application/json">'
+    return dict(json.loads(page.split(marker, 1)[1].split("<", 1)[0]))
+
+
+def test_best_of_each_alignment_is_rank_one_with_modelfinder_standing_for_its_twin() -> None:
+    def combo(key: str, rank: int | None, fitted: str) -> dict[str, object]:
+        aligner, tree, model = key.split("/")
+        found = {"key": key, "aligner": aligner, "tree": tree, "model": model,
+                 "fit": {"model": fitted}}  # fmt: skip
+        return found | ({} if rank is None else {"rank_bic": rank})
+
+    combos = [
+        combo("mafft/iqtree/LG_G4", 1, "LG+G4"),  # the same fit as ModelFinder's pick
+        combo("mafft/iqtree/modelfinder", 1, "LG+G4"),
+        combo("mafft/iqtree/WAG_G4", 2, "WAG+G4"),
+        combo("mafft/raxml/LG_G4", 3, "LG+G4"),  # another tree: its own fit
+        combo("muscle/iqtree/LG_G4", 1, "LG+G4"),
+        combo("prank/iqtree/LG_G4", None, ""),  # no fit, so not ranked
+    ]
+    assert analog_views.best_combinations(combos) == {
+        "mafft/iqtree/modelfinder", "muscle/iqtree/LG_G4",
+    }  # fmt: skip
+
+
+@pytest.mark.django_db
+def test_tree_viewer_offers_select_ancestors_with_best_of_each_alignment(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    job = finished_job(fake_storage, RANKED)
+    page = client.get(f"/jobs/{job.id}/tree/", {"combination": LG}).content.decode()
+    assert "data-tree-select" in page and "Select Ancestors" in page
+    assert "phylobot/tree_select.js" in page
+    bar = page.split("data-tree-select-bar", 1)[1].split("</div>", 1)[0]
+    assert f'data-combination="{LG}"' in bar and 'data-gaps="original"' in bar
+    assert 'data-select-add="tree"' in bar and 'data-select-add="best"' in bar
+    # Its controls have no names, so the tree's GET form never sends them.
+    assert 'name="library"' not in bar
+    assert 'id="library-add-selected"' in page and 'id="library-add-best"' in page
+    # Per ancestor, what "best of each alignment" adds: MAFFT's LG and MUSCLE's, where its
+    # tree has the clade (MUSCLE has no (c,d)); never MAFFT's WAG, ranked second.
+    assert best_counts(page) == {"Node1": 2, "Node2": 2, "Node3": 1}
+    # From WAG's tree its own ancestors are not the best: MAFFT's LG stands for MAFFT.
+    page = client.get(f"/jobs/{job.id}/tree/", {"combination": WAG}).content.decode()
+    assert best_counts(page) == {"Node6": 2, "Node7": 1, "Node8": 2}
+
+
+@pytest.mark.django_db
+def test_without_ranks_there_is_no_best_of_each_alignment(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    job = finished_job(fake_storage, {LG: None, WAG: None, MUSCLE: None})
+    page = client.get(f"/jobs/{job.id}/tree/", {"combination": LG}).content.decode()
+    assert "Select Ancestors" in page and 'data-select-add="tree"' in page
+    assert 'data-select-add="best"' not in page
+
+
+@pytest.mark.django_db
+def test_add_best_of_each_alignment_puts_the_selection_in_the_library(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    job = finished_job(fake_storage, RANKED)
+    url = f"/jobs/{job.id}/library/add-best/"
+    back = f"/jobs/{job.id}/tree/?combination={LG}"
+    data = {"combination": WAG, "gaps": "original", "node": ["Node6", "Node7"], "next": back}
+    response = client.post(url, data)
+    assert response.status_code == 302 and response["Location"] == back
+    targets = Library.objects.get().targets
+    # Found again on the server from WAG's tree: each alignment's best, WAG's own left out.
+    assert [(t["combination"], t["node"]) for t in targets] == [
+        (LG, "Node1"), (MUSCLE, "Node9"), (LG, "Node3"),
+    ]  # fmt: skip
+    assert all(t["version"] == "original" for t in targets)
+    said = [str(m) for m in client.get(back).context["messages"]]
+    assert said == [
+        "Added 3 reconstructions of 2 ancestors (the best model of each alignment) to Library 1."
+    ]
+    client.post(url, data | {"node": ["Node6", "Node8"]})  # Node6's are in already
+    assert len(Library.objects.get().targets) == 5
+    # Only the job's own values.
+    assert client.post(url, data | {"node": ["Node6", "Node99"]}).status_code == 404
+    assert client.post(url, data | {"node": []}).status_code == 404
+    assert client.post(url, data | {"combination": "x/y/z"}).status_code == 404
+    assert client.post(url, data | {"gaps": "fitch"}).status_code == 404
+    assert client.post(url, data | {"library": str(uuid.uuid4())}).status_code == 404
+
+
+@pytest.mark.django_db
+def test_add_best_with_nothing_to_add_makes_no_library(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    # MAFFT's best is ranked as no combination here has it (none ranked 1), and MUSCLE's
+    # tree has no (c,d) clade: WAG's Node7 is on no alignment's best tree.
+    job = finished_job(fake_storage, {LG: 2, WAG: 3, MUSCLE: 1})
+    back = f"/jobs/{job.id}/tree/?combination={WAG}"
+    data = {"combination": WAG, "gaps": "original", "node": "Node7", "library": "new", "next": back}
+    response = client.post(f"/jobs/{job.id}/library/add-best/", data)
+    assert response.status_code == 302 and response["Location"] == back
+    assert not Library.objects.exists()
+    said = [str(m) for m in client.get(back).context["messages"]]
+    assert said == [
+        "None of the selected ancestors is on an alignment's best tree by BIC: nothing added."
+    ]
+
+
+@pytest.mark.django_db
+def test_the_comparison_table_downloads_as_csv_and_excel(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    """The table's own downloads (analog_views.comparison_export): a row per combination,
+    with the counts behind each rounded identity."""
+    job = finished_job(fake_storage)
+    query = {"combination": LG, "node": "Node1", "gaps": "original"}
+    page = client.get(f"/jobs/{job.id}/ancestors/", query).content.decode()
+    assert f"/jobs/{job.id}/ancestors/combinations.csv" in page
+
+    csv_response = client.get(f"/jobs/{job.id}/ancestors/combinations.csv", query)
+    assert csv_response.status_code == 200
+    assert csv_response["Content-Type"].startswith("text/csv")
+    assert "Node1" in csv_response["Content-Disposition"]
+    rows = list(csv.reader(io.StringIO(csv_response.content.decode())))
+    assert rows[0][:2] == ["Combination", "Node"]
+    assert [r[1] for r in rows[1:]] == ["Node1", "Node6", "Node9"]
+    shown = rows[1]
+    assert shown[rows[0].index("Shown")] == "yes"
+    # The identity columns agree: matching residues over length is the percent shown.
+    percent = rows[0].index("Identity to the ancestor shown (%)")
+    matched = rows[0].index("Matching residues")
+    over = rows[0].index("Over length")
+    for row in rows[1:]:
+        assert round(100 * int(row[matched]) / int(row[over]), 1) == float(row[percent])
+
+    excel = client.get(f"/jobs/{job.id}/ancestors/combinations.xlsx", query)
+    assert excel.status_code == 200
+    assert excel["Content-Type"].startswith("application/vnd.openxmlformats")
+    assert excel.content[:2] == b"PK"  # a zip: openpyxl wrote a workbook
+
+    # Only the two formats, and only a job the user may see.
+    assert client.get(f"/jobs/{job.id}/ancestors/combinations.tsv", query).status_code == 404
+    assert client.get(f"/jobs/{uuid.uuid4()}/ancestors/combinations.csv", query).status_code == 404
+    # An unknown combination falls back to one of this job's, exactly as the viewer does,
+    # so the file still describes this job and never another.
+    stray = client.get(
+        f"/jobs/{job.id}/ancestors/combinations.csv", query | {"combination": "x/y/z"}
+    )
+    assert stray.status_code == 200
+    assert [r[1] for r in list(csv.reader(io.StringIO(stray.content.decode())))[1:]] == [
+        "Node1", "Node6", "Node9",
+    ]  # fmt: skip
+
+
+def rank_wag_second(fake_storage: FakeStorage, job: Job) -> None:
+    """MAFFT's two models ranked 1 (LG) and 2 (WAG) by BIC; MUSCLE's one model 1."""
+    name = f"jobs/{job.id}/results/summary.json"
+    summary = json.loads(fake_storage.objects[name])
+    for combo in summary["combinations"]:
+        combo["rank_bic"] = 2 if combo["key"] == WAG else 1
+    fake_storage.objects[name] = json.dumps(summary).encode()
+
+
+@pytest.mark.django_db
+def test_the_comparison_takes_each_alignments_best_models(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    """`compare_top`: each alignment's best N by BIC (default 3), the ancestor shown
+    always; the slider's end means every combination."""
+    job = finished_job(fake_storage)
+    rank_wag_second(fake_storage, job)
+    url = f"/jobs/{job.id}/ancestors/"
+    query = {"combination": MUSCLE, "aligner": "muscle", "node": "Node9"}
+
+    def compared(page: str) -> list[str]:
+        section = page.split('id="analogs"', 1)[1]
+        rows = section.split("<tbody>", 1)[1].split("</tbody>", 1)[0].split("<tr")[1:]
+        cells = [r.split("<td>", 2)[2] for r in rows]  # the Node column
+        return ["shown" if c.startswith("<strong>") else c.split(">", 2)[1].split("<")[0]
+                for c in cells]  # fmt: skip
+
+    best = client.get(url, query | {"compare_top": "1"}).content.decode()
+    assert 'name="compare_top" min="1" max="2" value="1"' in best
+    assert "best model</output>" in best and "2 of the job's 2" not in best
+    assert "by BIC: 1 of the job's 2 other combinations" in best
+    assert compared(best) == ["shown", "Node1"]  # WAG's Node6 left out
+    assert "compare_top=1" in best.split("combinations-alignment.csv?", 1)[1].split('"', 1)[0]
+    # Default 3 is past the end (2): every combination, and the slider at its end.
+    every = client.get(url, query).content.decode()
+    assert compared(every) == ["shown", "Node1", "Node6"]
+    assert 'value="2"' in every and "every model</output>" in every
+    # The ancestor shown is always there, however low it ranks.
+    low = client.get(
+        url, {"combination": WAG, "node": "Node6", "compare_top": "1"}
+    ).content.decode()
+    assert compared(low) == ["shown", "Node1", "Node9"]
+    # Junk falls back to the default.
+    assert compared(client.get(url, query | {"compare_top": "x"}).content.decode()) == [
+        "shown", "Node1", "Node6",
+    ]  # fmt: skip
+    # "Add all" adds what is compared.
+    add = f"/jobs/{job.id}/library/add-analogs/"
+    client.post(add, {"combination": MUSCLE, "gaps": "original", "node": "Node9",
+                      "compare_top": "1"})  # fmt: skip
+    assert [t["node"] for t in Library.objects.get().targets] == ["Node9", "Node1"]
+
+
+@pytest.mark.django_db
+def test_the_comparison_alignment_downloads(client: Client, fake_storage: FakeStorage) -> None:
+    """The alignment drawn under the table (analog_views.alignment_export): CSV of its
+    states or probabilities, Excel coloured as on the page; with an overview strip."""
+    job = finished_job(fake_storage)
+    query = {"combination": LG, "node": "Node1", "gaps": "original"}
+    page = client.get(f"/jobs/{job.id}/ancestors/", query).content.decode()
+    section = page.split('id="analogs"', 1)[1]
+    assert 'class="aln-overview"' in section
+    assert f"/jobs/{job.id}/ancestors/combinations-alignment.xlsx?" in section
+
+    url = f"/jobs/{job.id}/ancestors/combinations-alignment"
+    states = list(csv.reader(io.StringIO(client.get(f"{url}.csv", query).content.decode())))
+    assert states[0][:4] == ["Frame", "Name", "Ancestor", "1"]
+    ancestors = [r for r in states[1:] if r[2] == "yes"]
+    assert [r[1] for r in ancestors] == [
+        "Node1 · MAFFT · LG (shown)", "Node6 · MAFFT · WAG", "Node9 · MUSCLE · LG",
+    ]  # fmt: skip
+    pp = list(csv.reader(io.StringIO(
+        client.get(f"{url}.csv", query | {"values": "pp"}).content.decode()
+    )))  # fmt: skip
+    for row_states, row_pp in zip(states[1:], pp[1:], strict=True):
+        assert row_states[:3] == row_pp[:3]
+        for state, value in zip(row_states[3:], row_pp[3:], strict=True):
+            assert (value == "") == (state == "-" or row_states[2] == "no")
+            assert value == "" or 0 <= float(value) <= 1
+    excel = client.get(f"{url}.xlsx", query)
+    assert excel.status_code == 200 and excel.content[:2] == b"PK"
+    assert "Node1" in excel["Content-Disposition"]
+    assert client.get(f"{url}.tsv", query).status_code == 404
+    assert (
+        client.get(f"/jobs/{uuid.uuid4()}/ancestors/combinations-alignment.csv", query).status_code
+        == 404
+    )

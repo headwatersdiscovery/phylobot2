@@ -125,14 +125,18 @@
   <table class="jobs library-table">
     <thead><tr><th class="pick"></th><th>Node</th><th class="combination">Combination</th><th class="combination">Gaps</th>
       <th class="num">Length</th><th class="num">Mean pp</th><th class="num">Uncertain</th><th class="num">Disputed {% include "phylobot/_help.html" with id="disputed" title="Disputed sites" body="Sites where this ancestor's ML residue differs from the same ancestor reconstructed under your other combinations (aligners, trees, models)." %}</th><th></th></tr></thead>
-    {% for r in rows %}<tbody id="{{ r.anchor }}">
+    {# data-tops: each site's strongest alternative (%), so library.js recounts Uncertain #}
+    {# in place when the threshold moves. #}
+    {% for r in rows %}<tbody id="{{ r.anchor }}"{% if r.map %} data-tops="{{ r.map.tops }}"{% endif %}>
       <tr{% if r.missing %} class="missing"{% endif %}>
         <td class="pick"><input type="checkbox" name="target" form="targets-form" value="{{ r.key_json }}"
-            aria-label="Select {{ r.node }} ({{ r.combination_label }}, {{ r.version_label }})"></td>
-        <td class="node"><a href="{{ r.ancestor_url }}"><strong>{{ r.node }}</strong></a>
-          <span class="hint">· <a href="{{ r.tree_url }}">tree</a></span>
+            aria-label="Select {{ r.node_label }} ({{ r.combination_label }}, {{ r.version_label }})"></td>
+        {# A named ancestor shows its name, its node beside it; the cell may break between #}
+        {# the two (each part held whole), so a long name does not squeeze the table. #}
+        <td class="node"><a href="{{ r.ancestor_url }}"><strong>{{ r.called|default:r.node }}</strong></a>
+          <span class="hint">{% if r.called %}{{ r.node }} {% endif %}· <a href="{{ r.tree_url }}">tree</a></span>
           {% if r.paralogy %}<span class="paralogy-flag" title="{{ r.paralogy.title }}">{{ r.paralogy.label }}</span>{% endif %}</td>
-        <td class="combination">{{ r.combination_label }}</td>
+        <td class="combination">{% for part, whole in r.combination_parts %}<span{% if whole %} class="whole"{% endif %}>{{ part }}</span>{% if not forloop.last %} {% endif %}{% endfor %}</td>
         <td class="combination" title="{{ r.version_label }}">{{ r.version_short }}</td>
         {% if r.missing %}<td colspan="4"><span class="error">No longer in this job's results.</span></td>
         {% else %}{% with m=r.map %}
@@ -150,7 +154,7 @@
       </tr>
       {% if r.map %}<tr class="target-detail"><td colspan="9">
         <details class="site-map-details" data-target="{{ r.anchor }}" data-drawn="{{ threshold_pct }}"{% if r.anchor in open_rows %} open{% endif %}>
-          <summary>{{ r.node }}'s sequence: {{ r.map.length }} residue{{ r.map.length|pluralize }}, <span data-count="uncertain">{{ r.map.ambiguous }}</span> uncertain</summary>
+          <summary>{{ r.called|default:r.node }}'s sequence: {{ r.map.length }} residue{{ r.map.length|pluralize }}, <span data-count="uncertain">{{ r.map.ambiguous }}</span> uncertain</summary>
           <p class="site-map-actions">
             <button type="button" class="link" data-copy="{{ r.fasta }}">Copy FASTA</button> ·
             <a href="{{ r.ancestor_url }}">every site in the ancestor viewer</a></p>

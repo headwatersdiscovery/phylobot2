@@ -76,6 +76,8 @@ COMBINATION = {
     "site_lh.tsv": "Each alignment column's log-likelihood on the final tree.",
     "model.txt": "The substitution model used (ModelFinder's pick, or the model you chose).",
     "fit.tsv": "Fit of the final tree: log-likelihood, parameters, AIC, AICc, BIC.",
+    "model_parameters.txt": "IQ-TREE's report on the fitted model: its values (frequencies, "
+    "gamma shape, FreeRate, mixture weights). The Simulations page reads it.",
     "modelfinder.tsv": "ModelFinder's ranking of every candidate model (on its starting tree).",
     "ancestors.fasta": "Ancestral sequences: the most probable residue at every alignment "
     "column (no gaps).",
@@ -90,10 +92,12 @@ COMBINATION = {
     "grasp_model.txt": "The model GRASP used (the combination's matrix if GRASP has it, else LG).",
     "codeml/codeml.tsv": "PAML codeml's site models: log-likelihood, parameters, dN/dS "
     "estimates, and each starting omega's log-likelihood.",
-    "codeml/selection.tsv": "Tests for positive selection (M1a vs M2a, M7 vs M8): 2ΔlnL, df, "
-    "p-value.",
+    "codeml/selection.tsv": "Tests for positive selection (M1a vs M2a, M7 vs M8, M8a vs M8): "
+    "2ΔlnL, df, p-value (for M8a vs M8 also the 50:50 mixture's).",
     "codeml/beb.tsv": "Sites under positive selection: posterior P(dN/dS > 1) by Bayes "
-    "empirical Bayes (M2a, M8).",
+    "empirical Bayes (M2a, M8), as codeml lists them (above 0.5).",
+    "codeml/sites.tsv": "Every codon column under every site model: posterior mean dN/dS and "
+    "P(dN/dS > 1), by Bayes (M2a, M8) or naive (others) empirical Bayes.",
     "properties/draws.parquet": "Every property's value per posterior draw, for every "
     "ancestor and gap version (Parquet: one row per version, node and draw).",
     "properties/summaries.json": "Each ancestor's property summaries: mean, sd, interval, "

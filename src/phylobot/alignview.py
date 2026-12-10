@@ -196,6 +196,8 @@ def profile(row: str, window: int = HYDROPATHY_WINDOW) -> list[float | None]:
 class Series:
     label: str
     values: list[float | None]
+    dashed: bool = False  # drawn dashed and faint (a test that is not significant)
+    rows: list[str] = field(default_factory=list)  # sequences it concerns (a foreground)
 
 
 @dataclass
@@ -210,6 +212,9 @@ class Track:
     low: float | None = None  # fixed axis range; None: from the data
     high: float | None = None
     text: list[str] = field(default_factory=list)  # a letter per column (consensus)
+    text_label: str = "Consensus"  # what the letters are, in the hover text
+    text_only: bool = False  # the hover shows the letter, not the value drawn
+    guides: list[float] = field(default_factory=list)  # dashed reference lines (0.95)
 
     def json(self) -> dict[str, Any]:
         def rounded(values: list[float | None]) -> list[float | None]:
@@ -217,8 +222,10 @@ class Track:
 
         return {
             "key": self.key, "label": self.label, "description": self.description,
-            "series": [{"label": s.label, "values": rounded(s.values)} for s in self.series],
+            "series": [{"label": s.label, "values": rounded(s.values), "dashed": s.dashed,
+                        "rows": s.rows} for s in self.series],
             "low": self.low, "high": self.high, "text": "".join(self.text),
+            "textLabel": self.text_label, "textOnly": self.text_only, "guides": self.guides,
         }  # fmt: skip
 
 
@@ -277,9 +284,31 @@ TRACKS = {
                              "residues (IQ-TREE's reconstruction)."),
     "gap_calls": TrackKind("Gaps in ancestors", "Evolution on the tree",
                            "Share of ancestral nodes with a gap, per gap method."),
+    "codeml_positive": TrackKind("Site models: P(dN/dS > 1)", "Selection",
+                                 "Each site model's posterior probability that the codon is in "
+                                 "a class with dN/dS above 1, anywhere in the tree (codeml; "
+                                 "Bayes empirical Bayes for M2a and M8). Read it where the "
+                                 "model's test is significant. Dashed line: 0.95."),
+    "codeml_omega": TrackKind("Site models: mean dN/dS", "Selection",
+                              "Each codon's posterior mean dN/dS under the site model with the "
+                              "lowest AIC that has a selected class (M8, else M2a, else M3): "
+                              "above 1 positive selection, near 1 neutral, near 0 strongly "
+                              "conserved. Dashed line: 1."),
     "branch_site": TrackKind("Branch-site tests: P(positive)", "Selection",
                              "Each branch-site test's Bayes empirical Bayes probability of "
-                             "positive selection on its foreground (codeml Model A)."),
+                             "positive selection on its foreground only (codeml Model A), "
+                             "named by its foreground and the tree it was marked on; dashed "
+                             "and marked n.s. where its test is not significant. Point at a "
+                             "test's name to mark its foreground's sequences. Dashed line: "
+                             "0.95."),
+    "structure_ss": TrackKind("Secondary structure", "From a structure",
+                              "Helix (full bar) or strand (half bar) of the attached structure "
+                              "that covers most of the alignment, through its closest "
+                              "sequence; from the file's annotation, else the C-alphas' "
+                              "geometry."),
+    "structure_burial": TrackKind("Exposed surface", "From a structure",
+                                  "Relative solvent accessibility of the same structure's "
+                                  "residue, in its chain alone: below 0.25 is the core."),
 }  # fmt: skip
 DEFAULT_TRACKS = ("jsd",)  # owner decision 2026-11-11 (was jsd and entropy)
 COMPOSITION = [k for k, kind in TRACKS.items() if kind.group in
@@ -344,6 +373,30 @@ def tsv_column(tsv: str, column: str, width: int) -> list[float | None]:
             try:
                 out[i] = float(fields[wanted])
             except ValueError:
+                pass
+    return out
+
+
+def read_rows(tsv: str) -> list[dict[str, str]]:
+    lines = tsv.splitlines()
+    if not lines:
+        return []
+    header = lines[0].split("\t")
+    return [dict(zip(header, line.split("\t"), strict=False)) for line in lines[1:] if line]
+
+
+def site_values(
+    rows: Sequence[dict[str, str]], column: str, width: int, missing: float | None = None
+) -> list[float | None]:
+    """Rows with a 1-based "site" as one value per alignment column (`missing` where a
+    column has no row)."""
+    out: list[float | None] = [missing] * width
+    for row in rows:
+        i = int(row["site"]) - 1
+        if 0 <= i < width:
+            try:
+                out[i] = float(row[column])
+            except KeyError, ValueError:
                 pass
     return out
 

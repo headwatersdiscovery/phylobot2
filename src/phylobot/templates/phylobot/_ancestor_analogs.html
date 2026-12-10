@@ -6,11 +6,29 @@
 {% if comparison %}{% with c=comparison %}
 <details class="analogs viewer-section" id="analogs" open>
   <summary><h2>{{ node }} in the Other Combinations</h2></summary>
-  <p class="hint">{{ c.note }} Found in {{ c.found }} of the job's {{ c.others }} other
-    combination{{ c.others|pluralize }}, each compared in the same reconstruction:
+  {% if c.most > 1 %}{# How many of each alignment's combinations to compare (analog_views.TOP_PARAM): #}
+  {# the range's top end is "all", which also brings combinations without a fit. #}
+  <div class="viewer-controls analog-controls analog-top">
+    <label>Compare each alignment's
+      <input type="range" name="{{ c.top_param }}" min="1" max="{{ c.most }}" value="{{ c.top_value }}"
+             data-top-range aria-describedby="analog-top-says">
+      <output id="analog-top-says" data-top-says>{% if c.top is None %}every model{% elif c.top == 1 %}best model{% else %}best {{ c.top }} models{% endif %}</output></label>
+    <span class="hint">by BIC: {{ c.others }} of the job's {{ c.all_others }} other combination{{ c.all_others|pluralize }}{% if c.top is not None %}. Slide to the right for all{% endif %}.</span>
+  </div>{% endif %}
+  <p class="hint">{{ c.note }} Found in {{ c.found }} of the {{ c.others }} other
+    combination{{ c.others|pluralize }} compared, each in the same reconstruction:
     {{ c.version_label }}. Identity is the residues two ancestors share over the longer one's
     length; an ancestor from another alignment is placed on this one's columns through the
     extant residues, as drawn below.</p>
+  {% comment %}CSV and Excel of this table, for the ancestor and reconstruction the
+  address names (analog_views.comparison_export): identities unrounded, as the job page's
+  results tables download.{% endcomment %}
+  <p class="table-downloads analog-downloads">
+    {% include "phylobot/_icon.html" with name="download" size=14 %}
+    <a href="{% url 'analog_comparison_export' job.id 'csv' %}?{{ view_query }}"
+       title="This table as CSV: one row per combination, with the counts behind each identity">CSV</a> ·
+    <a href="{% url 'analog_comparison_export' job.id 'xlsx' %}?{{ view_query }}"
+       title="This table as an Excel workbook: one row per combination, with the counts behind each identity">Excel</a></p>
   <div class="sites-scroll">
   <table class="analog-table">
     <thead><tr><th>Combination</th><th>Node</th><th title="Rank by BIC among the combinations of its alignment">BIC rank</th>
@@ -28,8 +46,9 @@
   </div>
   {% if c.missing %}<p class="hint">Not in {{ c.missing|join:"; " }}: {% if c.missing|length == 1 %}its tree lacks{% else %}their trees lack{% endif %} this {% if c.by_clade %}clade{% else %}node{% endif %}.</p>{% endif %}
   {% if c.found %}<p class="library-actions">
+    {% if c.top is not None %}<input type="hidden" name="{{ c.top_param }}" value="{{ c.top }}" form="library-add-analogs">{% endif %}
     {% include "phylobot/_library_add.html" with add_form="library-add-analogs" add_nodes=library_nodes add_label=c.add_label %}
-    <span class="hint">{{ node }} and every ancestor listed, in this reconstruction: the alignment and model uncertainty carried into the library's design.</span></p>{% endif %}
+    <span class="hint">{{ node }} and every ancestor listed above, in this reconstruction: the alignment and model uncertainty carried into the library's design.</span></p>{% endif %}
 
   {% if c.frames %}
   {% if c.layouts|length > 1 %}<div class="viewer-controls analog-controls">
@@ -38,6 +57,15 @@
         <option value="{{ key }}"{% if key == c.layout %} selected{% endif %}>{{ label }}</option>{% endfor %}
       </select></label>
   </div>{% endif %}
+  {# The alignment as laid out below (analog_views.alignment_export). #}
+  <p class="table-downloads analog-downloads">
+    {% include "phylobot/_icon.html" with name="download" size=14 %}
+    <a href="{% url 'analog_alignment_export' job.id 'csv' %}?{{ view_query }}"
+       title="The alignment below as CSV: a row per sequence, a column per site, the states">CSV</a> ·
+    {% if has_posteriors %}<a href="{% url 'analog_alignment_export' job.id 'csv' %}?{{ view_query }}&amp;values=pp"
+       title="The alignment below as CSV: a row per sequence, a column per site, each state's posterior probability">CSV of probabilities</a> ·{% endif %}
+    <a href="{% url 'analog_alignment_export' job.id 'xlsx' %}?{{ view_query }}"
+       title="The alignment below as an Excel workbook, coloured as on the page, with the probabilities on a second sheet">Excel</a></p>
   {% for frame, data in c.frames %}
   <div class="library-frame analog-frame">
     <div class="aln-root">
@@ -51,6 +79,9 @@
         </span>
       </div>
       {% if frame.note %}<p class="hint overview-note">{{ frame.note }}</p>{% endif %}
+      <div class="aln-overview" hidden title="The whole alignment. The box is the part in view: drag it, or click anywhere, to move.">
+        <canvas></canvas><div class="aln-overview-window"></div>
+      </div>
       <div class="aln-wrap" data-viewer>
         <canvas class="aln-canvas"></canvas>
         <div class="aln-scroller"><div class="aln-sizer"></div></div>

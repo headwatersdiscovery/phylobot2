@@ -19,6 +19,7 @@ up: no-running-jobs env tools-image ml-image  ## Build and start the full local 
 	@# Storage first: web's health check needs the bucket, and worker and searches wait for
 	@# a healthy web, so on a first install the bucket must exist before web starts.
 	docker compose up -d --wait db garage
+	@./scripts/check-db-password.sh
 	./scripts/garage-init.sh
 	docker compose up --build -d
 

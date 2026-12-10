@@ -19,17 +19,39 @@
 
   {{ form.from_job }}
   {{ form.extend_job }}
+  {% if draft %}<input type="hidden" name="draft" value="{{ draft.id }}">{% endif %}
   {{ form.simulated_from }}
   {{ form.ambiguity_ack }}
+  {% if draft_gone %}
+    <p class="message info">That draft is gone: it was submitted or deleted. This is a new job.</p>
+  {% elif draft_saved %}
+    <p class="message success">Draft saved. My Jobs lists it under Drafts, to come back to.</p>
+  {% endif %}
+  {% if draft_restored and not from_homologs %}
+    <div class="from-homologs draft">
+      <p><strong>Continuing your draft “{{ draft.name|default:"Untitled" }}”</strong>, saved
+        {{ draft.updated_at|timesince }} ago: every step as you left it.
+        <a href="{% url 'my_jobs' %}#drafts">All drafts</a></p>
+      {% for kind, labels in copied_files.items %}
+        <p class="hint">Your uploaded {{ kind }}{{ labels|length|pluralize }} ({{ labels|join:", " }})
+          {{ labels|length|pluralize:"is,are" }} kept unless you upload {{ labels|length|pluralize:"a new one,new ones" }}.</p>
+      {% endfor %}
+      {% if draft_restored.dropped %}<p class="hint">Not kept in a draft: your uploaded
+        {{ draft_restored.dropped|join:", " }}. Upload {{ draft_restored.dropped|length|pluralize:"it,them" }} again.</p>{% endif %}
+    </div>
+  {% endif %}
   {% if from_simulation %}
     <div class="from-homologs simulated">
       <p><span class="badge simulated">Simulated data</span>
-        <strong>Step 2 holds replicate {{ from_simulation.seed }} of the simulation
+        <strong>Step {{ steps.sequences }} holds replicate {{ from_simulation.seed }} of the simulation
         “{{ from_simulation.job.name|default:"(unnamed)" }}”</strong>: sequences that evolved
         on a known tree, so this job's results can be checked against the truth. The job is
         marked as run on simulated data. <a href="{{ from_simulation.back_url }}">← Back to the simulation</a></p>
-      <p class="hint">To give it the true alignment as well, choose “Load from My alignments”
-        in step 3: each replicate's true alignment is there.</p>
+      <p class="hint">Everything else is New Job's own: the alignment, tree and model are
+        inferred again, as for real data.{% if from_simulation.outgroup %} The outgroup is
+        ticked for you ({{ from_simulation.rooted_by }}).{% endif %} To give it the true
+        alignment as well, choose “Load from My alignments” in step {{ steps.alignments }}:
+        each replicate's true alignment is there.</p>
     </div>
   {% elif form.simulated_from.value %}
     <p class="hint"><span class="badge simulated">Simulated data</span> This job runs on a
@@ -48,7 +70,7 @@
         that job stays exactly as it is.
         <a href="{% url 'job_detail' extension.parent.id %}">← Back to it</a></p>
     </div>
-  {% elif copied %}
+  {% elif copied and not draft_restored %}
     <div class="from-homologs copied">
       <p><strong>Duplicating “{{ copied.name|default:"(unnamed)" }}”</strong>: every step is filled
         in as that job was submitted. Change anything, then <em>Submit job</em>; that job is kept as
@@ -70,24 +92,27 @@
   <nav class="viewer-toc page-toc submit-toc" data-toc aria-label="On this page">
     <p class="viewer-toc-title">On this page</p>
     <ol>
-      <li><a href="#step-1">1 · Name and Seed</a></li>
-      <li><a href="#step-2">2 · Sequences</a></li>
-      <li><a href="#step-3">3 · Alignments</a></li>
+      <li><a href="#step-1">{{ steps.name }} · Name and Seed</a></li>
+      {% if steps.homologs %}<li><a href="#step-homologs">{{ steps.homologs }} · Find Homologs</a></li>{% endif %}
+      <li><a href="#step-2">{{ steps.sequences }} · Sequences</a></li>
+      <li><a href="#step-3">{{ steps.alignments }} · Alignments</a></li>
       {% if extension.mode == "results" %}
-      <li><a href="#step-45">4–5 · Trees and Ancestors</a></li>
+      <li><a href="#step-45">{{ steps.trees }}–{{ steps.ancestors }} · Trees and Ancestors</a></li>
       {% else %}
-      <li><a href="#step-4">4 · Trees</a></li>
-      <li><a href="#step-5">5 · Ancestral Sequences</a></li>
+      <li><a href="#step-4">{{ steps.trees }} · Trees</a></li>
+      <li><a href="#step-5">{{ steps.ancestors }} · Ancestral Sequences</a></li>
       {% endif %}
     </ol>
   </nav>
   <div class="submit-sections">
 
+  {# Section IDs (step-2 ... step-5) predate Find Homologs (step-homologs) and are kept, #}
+  {# so links and scripts hold; the numbers shown come from views.step_numbers. #}
   {# Step 1 is the job itself, not a pipeline stage, so it carries no data-stage hook: #}
   {# in the Spectrum skin its number keeps the page's accent rather than a stage colour. #}
   <section class="step" id="step-1">
     <h2><button type="button" class="fold-toggle" aria-controls="step-1-body"
-        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">1</span> Name and Seed</h2>
+        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">{{ steps.name }}</span> Name and Seed</h2>
     <div class="fold-body" id="step-1-body">
     <p>
       <label for="{{ form.name.id_for_label }}">{{ form.name.label }}</label> {{ form.name }}
@@ -104,9 +129,41 @@
     </div>
   </section>
 
+  {% if steps.homologs %}
+  {# Find homologs: a way to fill the next step, for someone with one protein rather than #}
+  {# a family. The button keeps the form as a draft (views.save_draft) and goes to Find #}
+  {# homologs, whose "Use these sequences" comes back to it, every setting as left. #}
+  {# Folded for simulated sequences: they have no homologs to find. #}
+  <section class="step step-thin" data-stage="sequences" id="step-homologs">
+    <h2><button type="button" class="fold-toggle" aria-controls="step-homologs-body"
+        aria-expanded="{% if simulated_input %}false{% else %}true{% endif %}" aria-label="Fold this step"></button><span class="step-number">{{ steps.homologs }}</span> Find Homolog Sequences <span class="optional-tag">Optional</span>{% if simulated_input %} <span class="hint">· not for simulated sequences</span>{% endif %}</h2>
+    <div class="fold-body" id="step-homologs-body"{% if simulated_input %} hidden{% endif %}>
+    {% if from_homologs %}
+      <p class="hint">Done: step {{ steps.sequences }} holds the {{ from_homologs.count|floatformat:"0g" }}
+        sequences you chose from {{ from_homologs.label }}.
+        <a href="{{ from_homologs.back_url }}{% if draft %}&amp;draft={{ draft.id }}{% endif %}">← Back to the hits</a></p>
+    {% else %}
+    <p class="homolog-start">
+      <button type="submit" class="with-icon" formaction="{% url 'save_draft' %}" formnovalidate
+              name="next" value="homologs" data-save-draft>{% include "phylobot/_icon.html" with name="view" size=16 %} Find homologs of a protein →</button>
+      <span class="hint">Have one protein, not a family? Search UniRef90 or NCBI for its homologs,
+        choose the hits, and they come back as step {{ steps.sequences }}'s sequences. Everything
+        else here is kept as a draft meanwhile. Have your sequences already? Skip to step {{ steps.sequences }}.</span>
+    </p>
+    {% for s in draft_searches %}
+      <p class="hint">Your search “{{ s.name|default:"Search" }}” for this draft:
+        {% if s.status == "succeeded" %}finished, {{ s.hit_count|default:0 }} hit{{ s.hit_count|pluralize }}.
+        <a href="{% url 'homolog_search' s.id %}?draft={{ draft.id }}">Choose the hits →</a>{% else %}{{ s.get_status_display|lower }}.
+        <a href="{% url 'homolog_search' s.id %}?draft={{ draft.id }}">Follow it →</a>{% endif %}</p>
+    {% endfor %}
+    {% endif %}
+    </div>
+  </section>
+  {% endif %}
+
   <section class="step" data-stage="sequences" id="step-2">
     <h2 class="with-defaults"><button type="button" class="fold-toggle" aria-controls="step-2-body"
-        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">2</span> Sequences
+        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">{{ steps.sequences }}</span> Sequences
       {% if not extension %}<button type="button" class="link use-defaults" data-defaults="sequences">Use defaults</button>{% endif %}</h2>
     <div class="fold-body" id="step-2-body">
     {% if extension %}
@@ -134,12 +191,12 @@
     {% else %}
     {% if from_homologs %}
       <div class="from-homologs">
-        <p><strong>Step 2 holds {{ from_homologs.count|floatformat:"0g" }} sequences from
+        <p><strong>Step {{ steps.sequences }} holds {{ from_homologs.count|floatformat:"0g" }} sequences from
           {{ from_homologs.label }}</strong>{% if from_homologs.included or from_homologs.excluded %}
           (including your own choices: {{ from_homologs.included }} included,
           {{ from_homologs.excluded }} excluded by hand){% endif %}.
-          Review them below, then choose the rest of the job.
-          <a href="{{ from_homologs.back_url }}">← Back to the hits</a></p>
+          Review them below, then {% if draft %}check the rest of your draft{% else %}choose the rest of the job{% endif %}.
+          <a href="{{ from_homologs.back_url }}{% if draft %}&amp;draft={{ draft.id }}{% endif %}">← Back to the hits</a></p>
         {% if from_homologs.missing %}<p class="hint">{{ from_homologs.missing }} selected
           hit{{ from_homologs.missing|pluralize }} had no full-length sequence and
           {{ from_homologs.missing|pluralize:"was,were" }} left out.</p>{% endif %}
@@ -148,12 +205,12 @@
           first, or remove some here.</p>{% endif %}
       </div>
     {% endif %}
-    {# Alignments chosen from My alignments, mirrored from step 3's list (submit.html's script). #}
+    {# Alignments chosen from My alignments, mirrored from the Alignments step's list (below). #}
     <div class="loaded-alignments" id="loaded-alignments" hidden>
       <p><strong>Loaded from My alignments:</strong></p>
       <ul></ul>
       <p class="hint">Its sequences (gaps removed) are this job's input unless you paste or
-        upload others, and the alignment itself is compared alongside the aligners' (step 3).</p>
+        upload others, and the alignment itself is compared alongside the aligners' (step {{ steps.alignments }}).</p>
     </div>
     {# The textarea with a permanent, compact "Load examples" sidebar to its right, kept #}
     {# to the same height as the Sequences box (it scrolls if it ever overflows). The #}
@@ -187,10 +244,9 @@
       </aside>
     </div>
     <div class="sequence-actions">
-      {# Three equal choices, so none is filled as the primary action (a.button is, in Clean). #}
+      {# Equal choices, so none is filled as the primary action. Homologs: the step above. #}
       <button type="button" class="with-icon" data-open-picker>{% include "phylobot/_icon.html" with name="alignment" size=16 %} Load from My alignments</button>
       <button type="button" class="with-icon" data-choose-files="sequences_file">{% include "phylobot/_icon.html" with name="upload" size=16 %} Upload FASTA</button>
-      <a class="button plain with-icon" href="{% url 'homologs' %}">{% include "phylobot/_icon.html" with name="view" size=16 %} Load from Homologs</a>
     </div>
     {{ form.sequences_file }}<input type="file" multiple hidden data-file-pick="sequences_file">
     <div id="sequence-files" class="file-list-block"></div>
@@ -209,7 +265,7 @@
     </div>
     <p class="hint limits-line">Up to {{ limits.max_sequences }} sequences of
       {{ limits.max_length }} residues (or codons) · {{ limits.max_upload_bytes|filesizeformat }} per file
-      <button type="button" class="help-dot" popovertarget="help-sequences" aria-label="About sequences">?</button><span class="help-popover" popover id="help-sequences"><strong>Sequences</strong><span><span>FASTA, protein or coding DNA: paste them, upload files, or load a set you curated from a homolog search.</span><span>Optional if you upload your own alignment or choose one from My alignments (step 3): its sequences are used, gaps removed.</span><span>Your limits: {{ limits.max_sequences }} sequences, {{ limits.max_length }} residues (or codons) each, {{ limits.max_upload_bytes|filesizeformat }} per file.</span></span></span></p>
+      <button type="button" class="help-dot" popovertarget="help-sequences" aria-label="About sequences">?</button><span class="help-popover" popover id="help-sequences"><strong>Sequences</strong><span><span>FASTA, protein or coding DNA: paste them, upload files, or find them with a homolog search (step {{ steps.homologs|default:"2" }}).</span><span>Optional if you upload your own alignment or choose one from My alignments (step {{ steps.alignments }}): its sequences are used, gaps removed.</span><span>Your limits: {{ limits.max_sequences }} sequences, {{ limits.max_length }} residues (or codons) each, {{ limits.max_upload_bytes|filesizeformat }} per file.</span></span></span></p>
     <div class="sequence-type" hx-post="{% url 'sequence_check' %}" hx-encoding="multipart/form-data"
          hx-include="closest form" hx-target="#sequence-check" hx-swap="outerHTML"
          hx-trigger="load, input[target.name=='sequences_text'] from:body delay:500ms, change[target.name=='sequences_file' || target.name=='sequences_use' || target.name=='duplicate_names' || target.name=='alignment_files' || target.name=='alignment_use' || target.name=='alignment_duplicates' || target.name=='saved_alignments' || target.name=='seqtype' || target.name=='genetic_code'] from:body delay:300ms">
@@ -223,7 +279,7 @@
           {{ form.genetic_code }}
           <button type="button" class="help-dot" popovertarget="help-genetic-code" aria-label="About genetic code">?</button><span class="help-popover" popover id="help-genetic-code"><strong>Genetic code</strong><span>Every code IQ-TREE or PAML offers, with the programs that have it (neither accepts a custom code).</span></span></p>
         <fieldset class="inline-choices">
-          <legend>{{ form.analyses.label }} <button type="button" class="help-dot" popovertarget="help-coding-dna" aria-label="About coding DNA">?</button><span class="help-popover" popover id="help-coding-dna"><strong>Coding DNA</strong><span><span>Coding DNA is checked (whole codons, no internal stop codons) and translated; every aligner's alignment also comes as a codon alignment.</span><span>Codon models run on the codon alignments, amino-acid models on the translations; with both, the job page ranks each kind separately (their likelihoods aren't comparable) and compares their trees. Choose the models in step 4.</span></span></span></legend>
+          <legend>{{ form.analyses.label }} <button type="button" class="help-dot" popovertarget="help-coding-dna" aria-label="About coding DNA">?</button><span class="help-popover" popover id="help-coding-dna"><strong>Coding DNA</strong><span><span>Coding DNA is checked (whole codons, no internal stop codons) and translated; every aligner's alignment also comes as a codon alignment.</span><span>Codon models run on the codon alignments, amino-acid models on the translations; with both, the job page ranks each kind separately (their likelihoods aren't comparable) and compares their trees. Choose the models in step {{ steps.trees }}.</span></span></span></legend>
           {% for option in form.analysis_options %}
             <label{% if not option.available %} class="unavailable"{% endif %}>
               <input type="radio" name="analyses" value="{{ option.value }}"
@@ -239,7 +295,7 @@
 
   <section class="step" data-stage="alignments" id="step-3">
     <h2 class="with-defaults"><button type="button" class="fold-toggle" aria-controls="step-3-body"
-        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">3</span> Alignments
+        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">{{ steps.alignments }}</span> Alignments
       {% if not extension %}<button type="button" class="link use-defaults" data-defaults="alignments">Use defaults</button>{% endif %}</h2>
     <div class="fold-body" id="step-3-body">
     {% if extension %}
@@ -248,7 +304,7 @@
         {% for a in extension.alignments %}<strong>{{ a.label }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
         {% if extension.mode == "results" %}Their trees and ancestors are kept too, read
         from that job. Tick the aligners to add: each new alignment runs exactly as these
-        did (steps 4 and 5).{% else %}Tick more aligners or add alignments of your own to
+        did (steps {{ steps.trees }} and {{ steps.ancestors }}).{% else %}Tick more aligners or add alignments of your own to
         compare beside them.{% endif %}</p>
     {% endif %}
     <p class="hint" data-codon hidden>With coding DNA, every aligner gives a protein alignment
@@ -283,6 +339,8 @@
       {{ form.alignment_files }}<input type="file" multiple hidden data-file-pick="alignment_files">
       <button type="button" data-open-picker>Choose from my alignments</button>
       <button type="button" class="help-dot" popovertarget="help-own-alignments" aria-label="About your own alignments">?</button><span class="help-popover" popover id="help-own-alignments"><strong>Your own alignments</strong><span><span>FASTA or PHYLIP with gaps (<code>?</code> is read as a gap); choose more to add them.</span><span>Each of your alignments is compared alongside the aligners' and labelled by its file name (or its name in My alignments); untick one to leave it out.</span></span></span></p>
+    {# Kept from a draft or a duplicated job: said here, where an upload would be. #}
+    {% if copied_files.alignment %}<p class="hint kept-files">Kept: {{ copied_files.alignment|join:", " }} (used unless you upload others).</p>{% endif %}
     </div>
     </div>
   </section>
@@ -292,7 +350,7 @@
   {# in the page, hidden, for its scripts, and whatever they post is ignored. #}
   <section class="step" data-stage="trees" id="step-45">
     <h2><button type="button" class="fold-toggle" aria-controls="step-45-body"
-        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">4–5</span> Trees and Ancestors</h2>
+        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">{{ steps.trees }}–{{ steps.ancestors }}</span> Trees and Ancestors</h2>
     <div class="fold-body" id="step-45-body">
     <p>Each aligner you tick gets its trees and ancestors here, run exactly as
       “{{ extension.parent.name|default:"(unnamed)" }}” ran its own, so its results compare
@@ -325,15 +383,16 @@
   <fieldset class="plain"{% if extension.mode == "results" %} hidden disabled{% endif %}>
   <section class="step" data-stage="trees" id="step-4">
     <h2 class="with-defaults"><button type="button" class="fold-toggle" aria-controls="step-4-body"
-        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">4</span> <label class="stage">{{ form.run_trees }} Trees</label>
+        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">{{ steps.trees }}</span> <label class="stage">{{ form.run_trees }} Trees</label>
       <button type="button" class="link use-defaults" data-defaults="trees">Use defaults</button></h2>
     <div class="fold-body" id="step-4-body">
     <div data-needs="trees">
-      <h3>Tree sources <button type="button" class="help-dot" popovertarget="help-tree-sources" aria-label="About tree sources">?</button><span class="help-popover" popover id="help-tree-sources"><strong>Tree sources</strong><span><span>Each source gives one tree per alignment and model, and the job page compares them.</span><span>Every tree, whichever program found it, then gets its branch lengths and model parameters fitted by IQ-TREE under the same model, so likelihoods, support and ancestors are comparable across sources.</span></span></span></h3>
+      <h3>Tree sources <button type="button" class="help-dot" popovertarget="help-tree-sources" aria-label="About tree sources">?</button><span class="help-popover" popover id="help-tree-sources"><strong>Tree sources</strong><span><span>Each source gives one tree per alignment and model, and the job page compares them.</span><span>IQ-TREE and RAxML-NG both search for the maximum-likelihood tree, but no program can try every tree: each climbs from a starting tree by rearranging branches and stops when nothing nearby scores better. Their searches differ, so they can stop on different trees, usually where the data say little.</span><span>IQ-TREE alone is a good default: it offers every model in the grids (RAxML-NG has no JTTDCMut, no +C20 mixtures and no codon models), and only its own trees get UFBoot support.</span><span>Add RAxML-NG to see whether your ancestors depend on how the tree was found: where the two trees agree you can rely on them more, and where they differ ancestors are less certain. It costs one more tree search per alignment and model.</span><span>Every tree, whichever program found it, then gets its branch lengths and model parameters fitted by IQ-TREE under the same model, so likelihoods, support and ancestors are comparable across sources.</span></span></span></h3>
       {{ form.tree_builders }}
       <p class="own"><label for="{{ form.tree_files.id_for_label }}">{{ form.tree_files.label }}</label>
         <button type="button" class="help-dot" popovertarget="help-own-trees" aria-label="About your own trees">?</button><span class="help-popover" popover id="help-own-trees"><strong>Your own trees</strong><span>Newick, with or without branch lengths. The topology is kept; branch lengths and the model are fitted to each alignment.</span></span>
         {{ form.tree_files }}</p>
+      {% if copied_files.tree %}<p class="hint kept-files">Kept: {{ copied_files.tree|join:", " }} (used unless you upload others){% if not form.tree_builders.value %}: the only tree source, so no tree search runs{% endif %}.</p>{% endif %}
 
       <h3>Substitution models</h3>
       <h4 class="model-kind" data-amino-heading hidden>Amino-acid models <span class="hint">(on the translation)</span></h4>
@@ -403,7 +462,7 @@
       </div>
 
       <section id="reconcile-section" class="reconcile">
-        <h3><label>{{ form.reconcile }} {{ form.reconcile.label }}</label> <button type="button" class="help-dot" popovertarget="help-reconcile" aria-label="About reconciling with the species tree">?</button><span class="help-popover" popover id="help-reconcile"><strong>Reconciling with the species tree</strong><span><span>Marks duplications and losses on every tree, using each sequence's species, so you can see which ancestors predate a duplication and which mix paralogs.</span><span>It never holds a job up: without species, the job runs without it and says why.</span></span></span></h3>
+        <h3><label>{{ form.reconcile }} {{ form.reconcile.label }}</label> <button type="button" class="help-dot" popovertarget="help-reconcile" aria-label="About reconciling with the species tree">?</button><span class="help-popover" popover id="help-reconcile"><strong>Reconciling with the species tree</strong><span><span>Marks duplications and losses on every tree, using each sequence's species, so you can see which ancestors predate a duplication and which mix paralogs.</span><span>The reconciliation is done by GeneRax (Morel et al. 2020, <a href="https://doi.org/10.1093/molbev/msaa141" target="_blank" rel="noopener"><cite>Molecular Biology and Evolution</cite> 37: 2763–2774</a>), which places the duplications and losses that best explain how each gene tree differs from the species tree.</span><span>It never holds a job up: without species, the job runs without it and says why.</span></span></span></h3>
         <div class="indent" data-reconcile-options>
           {{ form.species_hints }}
           <div hx-post="{% url 'species_check' %}" hx-encoding="multipart/form-data"
@@ -414,7 +473,7 @@
             {% include "phylobot/_species.html" %}
           </div>
           <details class="advanced">
-            <summary>Advanced</summary>
+            <summary>Advanced (for Species-Tree Reconciliation)</summary>
             <h4>Many sequences at once</h4>
             <p class="hint">One sequence per line: its name, its species (or an NCBI taxid), and
               optionally a taxid, separated by tabs or commas. Or download the table, fill it in
@@ -456,7 +515,7 @@
 
   <section class="step" data-stage="ancestors" id="step-5">
     <h2 class="with-defaults"><button type="button" class="fold-toggle" aria-controls="step-5-body"
-        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">5</span> <label class="stage">{{ form.run_ancestors }} Ancestral Sequences</label>
+        aria-expanded="true" aria-label="Fold this step"></button><span class="step-number">{{ steps.ancestors }}</span> <label class="stage">{{ form.run_ancestors }} Ancestral Sequences</label>
       <button type="button" class="link use-defaults" data-defaults="ancestors">Use defaults</button></h2>
     <div class="fold-body" id="step-5-body">
     <div data-needs="ancestors">
@@ -465,6 +524,7 @@
 
       <h3>Sequence properties <button type="button" class="help-dot" popovertarget="help-properties" aria-label="About sequence properties">?</button><span class="help-popover" popover id="help-properties"><strong>Sequence properties</strong><span><span>Measures each ancestor's charge, hydrophobic moment and hydrophobic regions — not once, but over draws from the reconstruction's own posterior, so each property comes with the spread its uncertainty implies rather than a single number.</span><span>On by default: measured on the bundled example it took 39 s of a 78 s job, since it measures every ancestor in every gap version.</span><span>Draws are taken per alignment column independently, which is what the posteriors give; that is stated beside the results.</span></span></span></h3>
       <label>{{ form.properties }} {{ form.properties.label }}</label>
+      <p class="hint indent">Measures: {% for label in form.default_property_labels %}{% if not forloop.first %}{% if forloop.last %} and {% else %}, {% endif %}{% endif %}{{ label }}{% endfor %}.</p>
       <fieldset class="extra-properties" data-extra-properties>
         <legend>Also measure, with a predictor (slower; off by default) <button type="button" class="help-dot" popovertarget="help-predictors" aria-label="About predictors">?</button><span class="help-popover" popover id="help-predictors"><strong>Predictors</strong><span><span>The disordered fraction comes from metapredict: a few seconds per ancestor at 1000 draws.</span><span>The ESM-2 log-likelihood scores how natural each draw looks to a protein language model, and it is <b>slow</b> — a measured 1.5 h per ancestor per gap version at 1000 draws on the bundled example, where the unmasked ancestors are about 1000 columns.</span><span>Lower the draw count below, or leave these off here and measure one ancestor at a time from the ancestor viewer, which is what they are built for.</span></span></span></legend>
         {% for box in form.extra_properties %}
@@ -479,8 +539,9 @@
         <div class="indent" data-codeml-options>
           {% for choice in form.codeml_models %}
             <label class="codeml-model">{{ choice.tag }} {{ choice.choice_label }}{% if choice.data.value in "M1a M2a" %}
-              <span class="hint">· tick both for the M1a vs M2a positive-selection test</span>{% elif choice.data.value == "M8" %}
-              <span class="hint">· with M7: the M7 vs M8 positive-selection test</span>{% elif choice.data.value == "FR" %}
+              <span class="hint">· together: the M1a vs M2a positive-selection test, the site test beside the tree viewer's branch-site tests</span>{% elif choice.data.value == "M8" %}
+              <span class="hint">· with M7: the M7 vs M8 positive-selection test</span>{% elif choice.data.value == "M8a" %}
+              <span class="hint">· with M8: the stricter M8a vs M8 test, which asks for dN/dS above 1, not merely near it</span>{% elif choice.data.value == "FR" %}
               <span class="hint">· a branch model: dN/dS beside each branch of a mutational path (estimates, not a test). Slow: about 18 minutes on lysin</span>{% endif %}</label>
           {% endfor %}
           <p class="inline-choices">{% for radio in form.codeml_trees %}<label>{{ radio.tag }} {{ radio.choice_label }}</label>{% endfor %}</p>
@@ -511,7 +572,10 @@
     <div class="job-panel-body">
       <section id="preview" class="preview"></section>
     </div>
-    <div class="job-panel-foot"><button type="submit" class="primary">Submit job</button></div>
+    <div class="job-panel-foot">
+      {% if not extension %}<button type="submit" formaction="{% url 'save_draft' %}" formnovalidate
+        data-save-draft title="Keep this form as it is, to come back to from My Jobs">Save draft</button>{% endif %}
+      <button type="submit" class="primary">Submit job</button></div>
   </aside>
   <button type="button" id="job-panel-tab" class="job-panel-tab" aria-controls="job-panel"
           aria-expanded="false" hidden>« Your job <span class="tab-units"></span></button>
@@ -642,6 +706,18 @@
       const text = document.querySelector('#submit-form [name="sequences_text"]');
       if (text) text.focus();
     }
+  });
+  // Save draft (and Find homologs, which saves one first): a draft keeps what each control
+  // holds, so the controls switched off for now (ancestors without trees, the property
+  // draws, ...) are enabled while the form's data is gathered, then switched off again.
+  // Those inside the hidden fieldset of an extension are left alone.
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-save-draft]");
+    if (!button) return;
+    const off = [...button.form.querySelectorAll("input[disabled], select[disabled], textarea[disabled]")]
+      .filter((el) => !el.closest("fieldset[disabled]"));
+    off.forEach((el) => { el.disabled = false; });
+    setTimeout(() => off.forEach((el) => { el.disabled = true; }), 0);
   });
   document.addEventListener("submit", (event) => {
     const dialog = document.getElementById("ambiguity-dialog");
@@ -904,20 +980,34 @@
   }
   document.addEventListener("DOMContentLoaded", outgroupCountAll);
   document.addEventListener("htmx:afterSettle", outgroupCountAll);
-  // Check all / Clear all for one model grid; Check all skips the matrices RAxML-NG lacks
-  // while it is ticked (their "not in RAxML-NG" note is showing), and always the mixtures
-  // (56 slow searches is never what it means).
-  document.addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-grid-all]");
-    if (!button) return;
-    const tick = button.dataset.gridAll === "on";
-    const table = button.closest("details").querySelector("table.grid");
-    const boxes = [...table.querySelectorAll("tr")]
+  // Tick or untick every model in `rows`. Ticking skips only what RAxML-NG cannot run
+  // while it is ticked: the matrices it lacks (their "not in RAxML-NG" note is showing)
+  // and every site-profile mixture, which forms.py refuses in the same case. Otherwise
+  // the mixtures are ticked too (owner, 2026-11-17): they are slow, and the work
+  // estimate is where that shows.
+  function setModels(rows, tick) {
+    const raxml = document.querySelector('#submit-form input[name="tree_builders"][value="raxml"]');
+    const withRaxml = Boolean(raxml && raxml.checked);
+    const boxes = rows
       .filter((row) => !tick || !row.querySelector(".raxml-missing:not([hidden])"))
       .flatMap((row) => [...row.querySelectorAll("input[type=checkbox]")])
-      .filter((box) => !tick || !box.hasAttribute("data-mixture"));
+      .filter((box) => !tick || !withRaxml || !box.hasAttribute("data-mixture"));
     boxes.forEach((box) => { box.checked = tick; });
     if (boxes.length) boxes[0].dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  // Check all / Clear all for a whole model grid, and for one matrix group within it
+  // (General, Q, organelle and virus): most jobs want the General matrices and none of
+  // the others. Each group is its own tbody.
+  document.addEventListener("click", (event) => {
+    const grid = event.target.closest("button[data-grid-all]");
+    if (grid) {
+      const table = grid.closest("details").querySelector("table.grid");
+      setModels([...table.querySelectorAll("tr")], grid.dataset.gridAll === "on");
+      return;
+    }
+    const group = event.target.closest("button[data-group-all]");
+    if (!group) return;
+    setModels([...group.closest("tbody").querySelectorAll("tr")], group.dataset.groupAll === "on");
   });
   // "Use defaults" on a step: its settings back to the fields' initial values
   // (forms.section_defaults); its sequences, uploads and outgroup are left alone.
@@ -954,8 +1044,8 @@
     boxes.forEach((box) => { box.checked = tick; });
     boxes[0].dispatchEvent(new Event("change", { bubbles: true }));
   });
-  // Alignments from My alignments: step 3's checkboxes are the choice (each one ticked is
-  // posted); the picker adds one, unticking removes it, and step 2 shows what is loaded.
+  // Alignments from My alignments: the Alignments step's checkboxes are the choice (each one ticked is
+  // posted); the picker adds one, unticking removes it, and Sequences shows what is loaded.
   const MAX_CHOSEN = 5;
   const picker = document.getElementById("alignment-picker");
   const chosenList = () => document.getElementById("chosen-alignments");

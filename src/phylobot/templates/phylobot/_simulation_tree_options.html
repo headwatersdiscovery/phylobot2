@@ -1,13 +1,11 @@
+{# The tree to simulate on (simulation_views.tree_options) and its ancestors. #}
 {% if chosen_job %}
   {% if tree_choices %}
-    <p><label for="sim-combination">Tree</label>
-      <select name="combination" id="sim-combination" hx-get="{% url 'simulation_tree_options' %}"
-              hx-trigger="change" hx-target="#tree-options" hx-swap="innerHTML"
-              hx-include="#sim-job, this">
-        {% for choice in tree_choices %}
-          <option value="{{ choice.key }}"{% if choice.key == combination %} selected{% endif %}>{{ choice.label }}</option>
-        {% endfor %}
-      </select></p>
+    {# The tree: an alignment, then its models with the best fit by BIC first #}
+    {# (_model_menus.html); either menu asks again, as the ancestors follow the tree. #}
+    {% url 'simulation_tree_options' as options_url %}
+    {% include "phylobot/_model_menus.html" with menus=menus aligner_param=aligner_param aligner_id="sim-aligner" model_id="sim-combination" job_input="#sim-job" options_target="#tree-options" model_refresh=True %}
+    {% if menus.best and menus.combination == menus.best %}<p class="hint">★ The tree of this alignment's best-fitting model.</p>{% endif %}
     <p data-show-when="root_source=ancestor"><label for="sim-node">Root sequence: ancestor</label>
       <select name="node" id="sim-node">
         {% for option in nodes %}

@@ -20,6 +20,16 @@ COOKIE = "phylobot_skin"
 BACKDROP_COOKIE = "phylobot_backdrop"
 SPEED_COOKIE = "phylobot_backdrop_speed"
 DENSITY_COOKIE = "phylobot_backdrop_density"
+# Settings -> Display -> Advanced: hide the "Imported" badge and banner in this browser
+# (for screen recordings of a job imported from another machine). Display only: the job
+# stays imported, and every other reader still sees the marks.
+IMPORTED_MARKS_COOKIE = "phylobot_imported_marks"
+IMPORTED_MARKS = ("show", "hide")
+# Settings -> Display -> Advanced: leave the Deleted Jobs table off My Jobs in this
+# browser (and the PhyloBot '95 counter's deleted jobs), so a recording looks like a fresh
+# install. Display only: the rows stay, as the accounting record (My usage still counts them).
+DELETED_JOBS_COOKIE = "phylobot_deleted_jobs"
+DELETED_JOBS = ("show", "hide")
 
 
 class Skin(NamedTuple):
@@ -169,6 +179,20 @@ def _level(request: HttpRequest, cookie: str, levels: tuple[Level, ...]) -> str:
     return value if any(level.value == value for level in levels) else NORMAL
 
 
+def imported_marks(request: HttpRequest) -> str:
+    """Whether this browser shows the "Imported" badge and banner: "show" unless the
+    cookie says "hide" (anything else falls back to "show")."""
+    value = request.COOKIES.get(IMPORTED_MARKS_COOKIE, "")
+    return value if value in IMPORTED_MARKS else IMPORTED_MARKS[0]
+
+
+def deleted_jobs(request: HttpRequest) -> str:
+    """Whether this browser lists deleted jobs on My Jobs: "show" unless the cookie says
+    "hide" (anything else falls back to "show")."""
+    value = request.COOKIES.get(DELETED_JOBS_COOKIE, "")
+    return value if value in DELETED_JOBS else DELETED_JOBS[0]
+
+
 def context(request: HttpRequest) -> dict[str, object]:
     """Template context processor: the skin and the top bar's current section."""
     match = getattr(request, "resolver_match", None)
@@ -185,6 +209,8 @@ def context(request: HttpRequest) -> dict[str, object]:
         "backdrop_speeds": SPEEDS,
         "backdrop_density": _level(request, DENSITY_COOKIE, DENSITIES),
         "backdrop_densities": DENSITIES,
+        "imported_marks": imported_marks(request),
+        "deleted_jobs": deleted_jobs(request),
         "nav_section": _SECTIONS.get(url_name, ""),
         # What "Jump Back In" on the home page calls this page ("" if it is not listed).
         "page_kind": PAGES.get(url_name or "", ""),

@@ -90,7 +90,8 @@
 
   // --- Threshold. Compared as a whole percentage, as the server does
   // (library_glyphs.percent), so the counts here are the server's. A site's alternatives
-  // travel in data-alts ("R35 Q25"); each sparkline's ticks in data-ticks ("x:35 ...").
+  // travel in data-alts ("R35 Q25"); each row's strongest alternatives in its tbody's
+  // data-tops ("35 12 ...", SiteMap.tops), from which Uncertain is recounted.
   let current = Math.max(Math.round(Number($('input[name="altall"]').value) * 100), 1);
   const drawMap = (details) => {
     $$(".sm-site[data-top]", details).forEach((site) => {
@@ -110,15 +111,10 @@
   };
   const applyThreshold = (t) => {
     current = Math.max(Math.round(t * 100), 1);
-    $$('tbody[id^="target-"]').forEach((body) => {
-      const svg = $("svg[data-ticks]", body);
-      if (!svg) return;
-      const ticks = svg.dataset.ticks
-        ? svg.dataset.ticks.split(" ").map((c) => c.split(":").map(Number)) : [];
-      const shown = ticks.filter(([, top]) => top >= current);
-      const base = Number(svg.dataset.baseline);
-      $("path.ticks", svg).setAttribute("d", shown.map(([x]) => `M${x} ${base}V${base - 6}`).join(""));
-      $$('[data-count="uncertain"]', body).forEach((cell) => { cell.textContent = shown.length; });
+    $$('tbody[id^="target-"][data-tops]').forEach((body) => {
+      const tops = body.dataset.tops ? body.dataset.tops.split(" ").map(Number) : [];
+      const uncertain = tops.filter((top) => top >= current).length;
+      $$('[data-count="uncertain"]', body).forEach((cell) => { cell.textContent = uncertain; });
     });
     $$("details.site-map-details[open]").forEach((details) => {
       if ($(".site-map", details).dataset.loaded) drawMap(details);
@@ -365,7 +361,10 @@
     zoomField.value = value;
     setParam("zoom", value);
     rememberView("zoom", value);
-    requestAnimationFrame(placeSliders);  // the other slider follows; "fit" is now drawn
+    requestAnimationFrame(() => {  // the other slider follows; "fit" is now drawn
+      placeSliders();
+      realign();
+    });
   });
   document.addEventListener("input", (event) => {
     if (event.target.matches(".zoom-slider")) applyZoom(cellAt(event.target.value));
@@ -376,6 +375,106 @@
   placeSliders();
   document.body.addEventListener("htmx:afterSettle", (event) => {
     if (event.target && event.target.id === "design") requestAnimationFrame(placeSliders);
+  });
+
+  // --- Viewers laid out "each alignment separately" scroll together, within the
+  // ancestors' section and within the members' (library_glyphs.column_sync), as the
+  // mutational path page's do: each frame's `sync` holds, per column, the first frame's
+  // column to keep beside it, so scrolling one brings the others to the same place in the
+  // sequences. Pointing at a column boxes it, and the same residues' column(s) elsewhere.
+  const locked = (group) => $$(".library-frame").filter((f) =>
+    (f.classList.contains("library-frame-m") ? "m" : "") === group
+  ).map((f) => {
+    const wrap = $(".aln-wrap", f);
+    const source = $('script[id^="aln-data"]', f);
+    if (!wrap || !source) return null;
+    if (!wrap.libData) wrap.libData = JSON.parse(source.textContent);
+    return { wrap, scroller: $(".aln-scroller", wrap), data: wrap.libData };
+  }).filter((v) => v && v.data.locked);
+  const groupOf = (el) => (el.closest(".library-frame-m") ? "m" : "");
+  const cellOf = (v) => Number(v.wrap.dataset.cell) || 12;
+  const toMain = (v, column) => {
+    const sync = v.data.sync;
+    if (!sync || !sync.length) return column;
+    const i = Math.max(0, Math.min(sync.length - 1, Math.floor(column)));
+    const next = sync[Math.min(sync.length - 1, i + 1)];
+    return sync[i] + (next - sync[i]) * (column - Math.floor(column));
+  };
+  const fromMain = (v, column) => {
+    const sync = v.data.sync;
+    if (!sync || !sync.length) return column;
+    let lo = 0, hi = sync.length - 1;  // the first of its columns at or past `column`
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sync[mid] < column) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  };
+  // Only the viewer being scrolled leads; the others follow without answering back.
+  let leader = null, release = 0;
+  const lead = (scroller) => {
+    leader = scroller;
+    clearTimeout(release);
+    release = setTimeout(() => { leader = null; }, 120);
+  };
+  const follow = (all, from) => {
+    const column = toMain(from, from.scroller.scrollLeft / cellOf(from));
+    for (const v of all) {
+      if (v !== from) v.scroller.scrollLeft = fromMain(v, column) * cellOf(v);
+    }
+  };
+  document.addEventListener("scroll", (event) => {
+    const scroller = event.target;
+    if (!scroller.classList || !scroller.classList.contains("aln-scroller")) return;
+    if (!scroller.closest(".library-frame")) return;
+    if (leader && leader !== scroller) return;  // moved by us
+    const all = locked(groupOf(scroller));
+    const from = all.find((v) => v.scroller === scroller);
+    if (!from) return;
+    lead(scroller);
+    follow(all, from);
+  }, true);
+  // After a zoom every frame is redrawn at its own width: line the others up again.
+  function realign() {
+    ["", "m"].forEach((group) => {
+      const all = locked(group);
+      if (all.length < 2) return;
+      lead(all[0].scroller);
+      follow(all, all[0]);
+    });
+  }
+  document.addEventListener("aln:hover", (event) => {
+    const frameEl = event.target.closest && event.target.closest(".library-frame");
+    if (!frameEl) return;
+    const all = locked(groupOf(frameEl));
+    const from = all.find((v) => v.wrap === event.target);
+    if (!from) return;
+    const column = event.detail.column;
+    const main = column < 0 ? -1 : from.data.match ? from.data.match[column] : column;
+    for (const v of all) {
+      let columns = [];
+      if (column >= 0 && v === from) columns = [column];
+      if (column >= 0 && main >= 0) {
+        if (!v.data.match) columns = v === from ? [column] : [main];
+        else {
+          const same = [];
+          v.data.match.forEach((m, c) => { if (m === main) same.push(c); });
+          columns = v === from ? [...new Set([column, ...same])] : same;
+        }
+      }
+      v.wrap.dispatchEvent(new CustomEvent("aln:update", { detail: { columns } }));
+    }
+  });
+
+  // Draws per ancestor: typing a number means that number, not Fill. The mode rides in a
+  // hidden field, set here on `input`, which comes before the `change` that sends the form.
+  document.addEventListener("input", (event) => {
+    const box = event.target;
+    if (!box.matches || !box.matches('#design-form input[name="samples"]')) return;
+    const mode = $("[data-draws-mode]", box.form);
+    if (mode) mode.value = "fixed";
+    box.classList.remove("filled");
+    $$('button[name="fill_preset"]', box.form).forEach((b) => b.classList.remove("on"));
   });
 
   // "Download Excel" gives what the page shows. Palette, scheme, zoom and the design

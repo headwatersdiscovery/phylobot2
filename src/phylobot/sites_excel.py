@@ -1,6 +1,7 @@
 """Excel workbooks of the viewers' tables, coloured as on the page: the ancestor
 viewer's site table (`workbook`), a traced mutational path (`path_workbook`), a
-library's members viewer (`library_workbook`) and a job page's results table
+library's members viewer (`library_workbook`), the ancestor viewer's comparison
+across combinations (`frames_workbook`) and a job page's results table
 (`results_workbook`).
 
 Sheet "Sites": one row per alignment column; the chosen extant sequences' residues and
@@ -251,21 +252,22 @@ def _faint(rgb: tuple[int, int, int], alpha: float = 0.35) -> tuple[int, int, in
     return r, g, b
 
 
-def library_workbook(
+def write_frames(
+    book: Workbook,
     frames: list[library_glyphs.Frame],
-    members: list[dict[str, Any]],
     palette: str,
-    about: list[tuple[str, str]],
-) -> bytes:
-    """The library page's members viewer (L5c) as a workbook. Sheets: "Sequences" (each
-    frame's rows as on the page, one cell per column or residue, coloured by posterior
-    probability, members' changes from the ML sequence boxed, members the budget left out
-    faded), "Probabilities" (the same cells' probabilities, as numbers), "Members" (the
-    table beneath the viewer) and "About"."""
-    book = Workbook(write_only=True)
+    names: dict[str, str] | None = None,
+    outline_pct: int | None = None,
+) -> None:
+    """Library-style alignment viewers' frames as two sheets: "Sequences" (each frame's
+    rows as on the page, one cell per column or residue, coloured by posterior
+    probability; boxed where `Row.marked` says, or where the strongest alternative
+    reaches `outline_pct`; rows the budget left out faded) and "Probabilities" (the same
+    cells' probabilities, as numbers). `names` renames rows by anchor."""
     bold = font("111111", bold=True)
     heading = fill(HEADER_FILL)
     units = max((f.units for f in frames), default=0)
+    names = names or {}
 
     def write_grid(title: str, numbers: bool) -> None:
         sheet = book.create_sheet(title)
@@ -293,15 +295,21 @@ def library_workbook(
         for n, frame in enumerate(frames):
             if n:
                 sheet.append([])
-            label = f"{frame.title} · {frame.members} member{'s' if frame.members != 1 else ''}"
+            label = frame.title
+            if frame.members:
+                label += f" · {frame.members} member{'s' if frame.members != 1 else ''}"
             sheet.append([cell(label, font_=bold, alignment=None)])
             what = "Alignment column" if frame.unit == "column" else "Residue"
             sheet.append([cell(what, heading, bold)]
                          + [cell(i, heading, bold) for i in range(1, frame.units + 1)])  # fmt: skip
             for row in frame.rows:
                 marked = set(row.marked)
+                if outline_pct is not None:
+                    marked |= {i for i, top in enumerate(row.top) if top >= outline_pct}
                 name_font = font("8A929E") if row.dim else bold if not row.member else None
-                name = f"{row.name} (left out by the budget)" if row.dim else row.name
+                name = names.get(row.anchor, row.name) if row.anchor else row.name
+                if row.dim:
+                    name = f"{name} (left out by the budget)"
                 cells = [cell(name, font_=name_font, alignment=None)]
                 for i, (state, pp) in enumerate(zip(row.states, row.pp, strict=True)):
                     look: tuple[PatternFill | None, Font | None]
@@ -326,6 +334,38 @@ def library_workbook(
     write_grid("Sequences", numbers=False)
     write_grid("Probabilities", numbers=True)
 
+
+def write_about(book: Workbook, about: list[tuple[str, str]], cells: str, palette: str) -> None:
+    """Sheet "About": what was exported, what a cell means, and the palette's key."""
+    info = book.create_sheet("About")
+    info.column_dimensions["A"].width = 22
+    info.column_dimensions["B"].width = 80
+    for label, value in about:
+        info.append([label, value])
+    info.append(["Cells", cells])
+    info.append([])
+    info.append(["Colour key", "posterior probability (as the page's palette)"])
+    for pp in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0):
+        rgb = ancestors.rgb(pp, palette)
+        c = WriteOnlyCell(info, value=pp)
+        c.fill = fill(hex_of(rgb))
+        c.font = font(ancestors.text_colour(rgb).lstrip("#").upper())
+        c.number_format = "0.0"
+        info.append(["", c])
+
+
+def library_workbook(
+    frames: list[library_glyphs.Frame],
+    members: list[dict[str, Any]],
+    palette: str,
+    about: list[tuple[str, str]],
+) -> bytes:
+    """The library page's members viewer (L5c) as a workbook. Sheets: "Sequences" and
+    "Probabilities" (`write_frames`: members' changes from the ML sequence boxed, members
+    the budget left out faded), "Members" (the table beneath the viewer) and "About"."""
+    book = Workbook(write_only=True)
+    write_frames(book, frames, palette)
+
     table = book.create_sheet("Members")
     table.freeze_panes = "A2"
     for column, width in zip("ABCDEFGHI", (30, 22, 9, 9, 9, 9, 9, 14, 12), strict=True):
@@ -339,27 +379,35 @@ def library_workbook(
         table.append([
             row["name"], row["variant_label"], member.support, round(member.weight, 3),
             round(mean_pp, 3) if mean_pp is not None else None, member.length,
-            row["differences"], member.source.node, "yes" if row["picked"] else "no",
+            row["differences"], row.get("from_label", member.source.node),
+            "yes" if row["picked"] else "no",
         ])  # fmt: skip
 
-    info = book.create_sheet("About")
-    info.column_dimensions["A"].width = 22
-    info.column_dimensions["B"].width = 80
-    for label, value in about:
-        info.append([label, value])
-    info.append(["Cells", "each member on its ancestor's columns, coloured by that ancestor's "
-                 "posterior probability for the state it carries; boxed cells differ from "
-                 "the ML sequence; faded rows were left out by the budget."])  # fmt: skip
-    info.append([])
-    info.append(["Colour key", "posterior probability (as the page's palette)"])
-    for pp in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0):
-        rgb = ancestors.rgb(pp, palette)
-        c = WriteOnlyCell(info, value=pp)
-        c.fill = fill(hex_of(rgb))
-        c.font = font(ancestors.text_colour(rgb).lstrip("#").upper())
-        c.number_format = "0.0"
-        info.append(["", c])
+    write_about(
+        book, about,
+        "each member on its ancestor's columns, coloured by that ancestor's posterior "
+        "probability for the state it carries; boxed cells differ from the ML sequence; "
+        "faded rows were left out by the budget.",
+        palette,
+    )  # fmt: skip
+    out = BytesIO()
+    book.save(out)
+    return out.getvalue()
 
+
+def frames_workbook(
+    frames: list[library_glyphs.Frame],
+    palette: str,
+    about: list[tuple[str, str]],
+    names: dict[str, str],
+    outline_pct: int,
+    cells: str,
+) -> bytes:
+    """Alignment-viewer frames on their own (the ancestor viewer's "in the Other
+    Combinations"): "Sequences", "Probabilities" (`write_frames`) and "About"."""
+    book = Workbook(write_only=True)
+    write_frames(book, frames, palette, names, outline_pct)
+    write_about(book, about, cells, palette)
     out = BytesIO()
     book.save(out)
     return out.getvalue()

@@ -27,7 +27,8 @@ ancestors.gaps-<method>.cds.fasta. ALIGNMENT is then the protein alignment (one 
 per codon).
 Writes to OUTDIR: alignment.fasta, tree.nwk, supports.tsv, ancestors.fasta,
 ancestors_pp.tsv, ancestors_posteriors.tsv, model.txt, fit.tsv (final-tree fit
-statistics), and modelfinder.tsv (ModelFinder's candidate ranking, if it ran).
+statistics), model_parameters.txt (the fitted model's values, from REPORT), and
+modelfinder.tsv (ModelFinder's candidate ranking, if it ran).
 --site-rates and --site-lh (IQ-TREE's -wsr and -wsl, from the reconstruction on the
 final tree) give site_lh.tsv (each column's log-likelihood) and, for a model with rate
 heterogeneity (+G, +R; otherwise IQ-TREE lists none), site_rates.tsv (posterior mean
@@ -53,7 +54,7 @@ from typing import Any
 
 import dendropy
 
-from phylobot import ancestors, codons, gaps, rooting
+from phylobot import ancestors, codons, fitted_model, gaps, rooting
 from phylobot.seqio import read_fasta, write_fasta
 from phylobot.trees import canonical_split, internal_splits, load_tree
 
@@ -195,11 +196,16 @@ def restorer(names: dict[str, str]) -> Any:
 def write_model_and_fit(
     model_path: Path, report: Path, outdir: Path, ranking_report: Path | None = None
 ) -> None:
-    """model.txt, fit.tsv (the tree step's final fit) and, for a ModelFinder combination,
-    modelfinder.tsv (the ranking in MODELFINDER's report)."""
+    """model.txt, fit.tsv (the tree step's final fit), model_parameters.txt (the report's
+    section on the fitted model, with its values: `fitted_model.section`; only the model,
+    so no sequence ID reaches it) and, for a ModelFinder combination, modelfinder.tsv
+    (the ranking in MODELFINDER's report)."""
     model = model_path.read_text().strip()
     (outdir / "model.txt").write_text(model + "\n")
-    write_tsv(outdir / "fit.tsv", FIT_FIELDS, [parse_fit(report.read_text(), model)])
+    text = report.read_text()
+    write_tsv(outdir / "fit.tsv", FIT_FIELDS, [parse_fit(text, model)])
+    if parameters := fitted_model.section(text):
+        (outdir / "model_parameters.txt").write_text(parameters)
     if ranking_report and ranking_report.suffix == ".tsv":
         # A pick an extension reused from the job it extends (main.nf, modelfinder_reused):
         # that job's modelfinder.tsv, already a ranking, kept as it is.

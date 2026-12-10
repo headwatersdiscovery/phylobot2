@@ -41,6 +41,38 @@
   })();
 </script>
 {% endif %}
+{# New Job forms saved but not submitted (phylobot.drafts): continue, or delete outright. #}
+{% if drafts %}
+<section class="drafts-section" id="drafts">
+  <h2>Drafts <span class="hint">({{ drafts|length }})</span></h2>
+  <div class="scroll">
+  <table class="jobs">
+    <thead><tr><th>Draft</th><th class="num">Sequences</th><th>Last saved</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+    <tbody>{% for d in drafts %}
+      <tr>
+        <td><a href="{% url 'submit' %}?draft={{ d.id }}">{{ d.name|default:"Untitled" }}</a></td>
+        <td class="num">{% if d.sequence_count %}{{ d.sequence_count }}{% else %}<span class="hint">none yet</span>{% endif %}</td>
+        <td><span class="day">{{ d.updated_at|date:"Y-m-d" }}</span> {{ d.updated_at|date:"H:i" }}</td>
+        <td class="row-actions">
+          <a class="icon-button" href="{% url 'submit' %}?draft={{ d.id }}"
+             title="Continue this draft" aria-label="Continue draft {{ d.name|default:'Untitled' }}">
+            {% include "phylobot/_icon.html" with name="pencil" %}</a>
+          <form method="post" action="{% url 'delete_draft' d.id %}">{% csrf_token %}<button type="submit" class="icon-button danger"
+             title="Delete this draft (it can't be undone)" aria-label="Delete draft {{ d.name|default:'Untitled' }}"
+             data-confirm="Delete the draft “{{ d.name|default:'Untitled' }}”? This can't be undone.">
+            {% include "phylobot/_icon.html" with name="trash" %}</button></form></td>
+      </tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+<script>
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest(".drafts-section [data-confirm]");
+    if (button && !window.confirm(button.dataset.confirm)) event.preventDefault();
+  });
+</script>
+{% endif %}
 {% if total %}{% include "phylobot/_job_filters.html" %}{% endif %}
 
 {% if rows %}
@@ -105,7 +137,7 @@
           <td class="job-name"><a href="{% url 'job_detail' job.id %}">{{ job.name|default:"(unnamed)" }}</a>
             <span class="hint">{{ job.id|stringformat:"s"|slice:":8" }}</span>{% if job.params.simulated %}
             <span class="badge simulated" title="Simulated data, not real sequences">simulated</span>{% endif %}{% if job.imported_at %}
-            <span class="badge imported" title="Imported from a ZIP on {{ job.imported_at|date:'Y-m-d' }}: computed elsewhere, not on this server">imported</span>{% endif %}
+            <span class="badge imported" data-imported-mark title="Imported from a ZIP on {{ job.imported_at|date:'Y-m-d' }}: computed elsewhere, not on this server">imported</span>{% endif %}
             {% if made and made.parts %}<span class="job-made" title="{{ made.details }}">{% for part in made.parts %}<span class="phrase">{{ part }}</span>{% if not forloop.last %} · {% endif %}{% endfor %}</span>{% endif %}
             {% with tags=job.tags.all %}{% if tags %}<span class="job-tags">{% include "phylobot/_tag_chips.html" %}</span>{% endif %}{% endwith %}
             {% if row.follow_ups %}<button type="button" class="link follow-ups" data-follow-ups="{{ row.id }}" aria-expanded="false"

@@ -1,0 +1,9 @@
+{# Find homologs, reached from New Job's step 2 (phylobot.drafts): the draft it goes back to. #}
+{% if draft %}
+<div class="from-homologs draft-banner">
+  <p><strong>Finding sequences for your draft job “{{ draft.name|default:"Untitled" }}”.</strong>
+    Its settings are saved. Search, choose the hits, then <em>Use these sequences in a new
+    job</em> returns to the draft with them as its sequences.
+    <a href="{% url 'submit' %}?draft={{ draft.id }}">← Back to the draft</a></p>
+</div>
+{% endif %}

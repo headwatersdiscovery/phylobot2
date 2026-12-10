@@ -1,5 +1,5 @@
-"""The New Job page's lists of uploaded files (HTMX): sequence files in step 2 and
-alignment files in step 3, each with a tick box, what it holds and a remove button.
+"""The New Job page's lists of uploaded files (HTMX): sequence files in the Sequences step and
+alignment files in the Alignments step, each with a tick box, what it holds and a remove button.
 
 The files themselves stay in the page until Submit (submit.html's script keeps every
 file the user chose in the form's file input; `forms.used_files` leaves out the
@@ -59,7 +59,7 @@ def listed(request: HttpRequest, field: str, kind: str, aligned: bool) -> list[d
 
 
 def merged_sequences(request: HttpRequest) -> inputs.Merged | None:
-    """Step 2's sequences with repeated names resolved: the ticked files combined, or
+    """The Sequences step's sequences with repeated names resolved: the ticked files combined, or
     the pasted text; None without either."""
     limit = limits_for(request.user).max_upload_bytes
     files = used_files(request.FILES.getlist("sequences_file"), request.POST, "sequences")
@@ -83,8 +83,8 @@ def sequence_files_context(request: HttpRequest) -> dict[str, Any]:
 
 @require_POST
 def alignment_files(request: HttpRequest) -> HttpResponse:
-    """Step 3's uploaded alignments, and whether every alignment (uploaded or chosen
-    from My alignments) holds the same sequences as each other and as step 2's."""
+    """The Alignments step's uploaded alignments, and whether every alignment (uploaded or chosen
+    from My alignments) holds the same sequences as each other and as the Sequences step's."""
     limit = limits_for(request.user).max_upload_bytes
     rows = listed(request, "alignment_files", "alignment", aligned=True)
     choice = request.POST.get("alignment_duplicates", "")
@@ -102,7 +102,7 @@ def alignment_files(request: HttpRequest) -> HttpResponse:
         sources.append((record.title, set(sequence_names(content))))
     merged = merged_sequences(request)
     if merged is not None and not merged.error:
-        sources.append(("your sequences (step 2)", set(sequence_names(merged.fasta))))
+        sources.append(("your sequences (the Sequences step)", set(sequence_names(merged.fasta))))
     context: dict[str, Any] = {
         "rows": rows,
         "too_many": len(rows) > MAX_PROVIDED,

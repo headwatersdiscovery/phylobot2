@@ -1,7 +1,7 @@
 {% extends "phylobot/base.html" %}
 {% block title %}Structure · {{ job.name|default:"Job" }} · PhyloBot{% endblock %}
 {% block content %}
-{% load static %}<script src="{% static 'phylobot/3Dmol-2.5.3.min.js' %}" defer></script><script src="{% static 'phylobot/structure.js' %}" defer></script><script src="{% static 'phylobot/toc.js' %}" defer></script><script src="{% static 'phylobot/sequence_lookup.js' %}" defer></script>
+{% load static %}<script src="{% static 'phylobot/3Dmol-2.5.3.min.js' %}" defer></script><script src="{% static 'phylobot/structure.js' %}" defer></script><script src="{% static 'phylobot/plots.js' %}" defer></script><script src="{% static 'phylobot/toc.js' %}" defer></script><script src="{% static 'phylobot/sequence_lookup.js' %}" defer></script>
 <p class="hint"><a href="{% url 'job_detail' job.id %}">← {{ job.name|default:"Job" }}</a></p>
 <h1>Ancestors on Structure</h1>
 {% if not selection %}

@@ -15,6 +15,7 @@
 </nav>
 <div class="homologs-main">
 <h1>Find Homologs</h1>
+{% include "phylobot/_draft_banner.html" %}
 
 <section class="step" data-stage="sequences" id="find-sequence">
   <h2><button type="button" class="fold-toggle" aria-expanded="true" aria-controls="find-sequence-body">Find a Sequence by Name</button> {% include "phylobot/_help.html" with id="find-sequence-help" title="Finding a sequence by name" body="Do you have a protein or gene name, but not its amino acid sequence? Look it up at UniProt, then send a hit into the homolog search below. Only the gene name and species are sent to UniProt." %}</h2>
@@ -47,6 +48,7 @@
   <h2>Search {% include "phylobot/_help.html" with id="homologs" title="Finding homologs" body="Start with an amino acid sequence. Search a public database for its homologs. After results arrive, you can filter the hits and review the proposed set; your curated set of sequences can be used in a new PhyloBot job." %}</h2>
   <form method="post" action="{% url 'homologs' %}">
     {% csrf_token %}
+    {% if draft %}<input type="hidden" name="draft" value="{{ draft.id }}">{% endif %}
     {% for error in search_form.non_field_errors %}<p class="errors">{{ error }}</p>{% endfor %}
     <p>{{ search_form.name.label_tag }} {{ search_form.name }}</p>
     <p>{{ search_form.query.label_tag }}<br>{{ search_form.query }}
@@ -95,7 +97,7 @@
           <tr><td class="select"><input type="checkbox" name="search" value="{{ s.id }}"
                    data-name="{{ s.name|default:'Search' }}" data-status="{{ s.status }}"
                    aria-label="Select {{ s.name|default:'search' }}"></td>
-            <td><a href="{% url 'homolog_search' s.id %}">{{ s.name|default:"Search" }}</a></td>
+            <td><a href="{% url 'homolog_search' s.id %}{% if draft %}?draft={{ draft.id }}{% endif %}">{{ s.name|default:"Search" }}</a></td>
             <td><span class="status {{ s.status }}">{{ s.status }}</span></td>
             <td>{{ s.service|upper }} · {{ s.database }}</td>
             <td class="num">{{ s.query_length }} aa</td>
@@ -159,7 +161,7 @@
       <th class="num">Hits</th><th>Took</th><th>Searched</th><th></th></tr></thead>
     <tbody>
       {% for row in examples %}
-        <tr><td><a href="{% url 'homolog_example' row.key %}">{{ row.example.label }}</a></td>
+        <tr><td><a href="{% url 'homolog_example' row.key %}{% if draft %}?draft={{ draft.id }}{% endif %}">{{ row.example.label }}</a></td>
           <td>{{ row.example.source|upper }} · {{ row.example.database }}</td>
           <td class="num">{{ row.result.query_length }} aa</td>
           <td class="num">{{ row.result.hits|length|floatformat:"0g" }}</td>

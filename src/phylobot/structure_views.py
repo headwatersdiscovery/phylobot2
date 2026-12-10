@@ -25,6 +25,8 @@ moved rigidly to lie on the first panel's.
 
 from __future__ import annotations
 
+import csv
+import dataclasses
 import io
 import re
 import uuid
@@ -43,12 +45,14 @@ from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
 
 from phylobot import (
+    alignview,
     analog_views,
     analogs,
     ancestor_names,
     ancestors,
     gaps,
     paths,
+    results,
     storage,
     views,
 )
@@ -56,7 +60,19 @@ from phylobot.forms import SequenceLookupForm
 from phylobot.homologs import lookup
 from phylobot.homologs.remote import SearchError
 from phylobot.models import Job, Structure
-from phylobot.structures import colours, mapping, pdb, remote, superpose
+from phylobot.structures import (
+    colours,
+    composition,
+    doubt,
+    environment,
+    mapping,
+    pdb,
+    remote,
+    scripts,
+    secondary,
+    strip_figure,
+    superpose,
+)
 
 MAX_PER_JOB = 20
 MAX_AT_ONCE = 8  # structures attached by one submission
@@ -92,6 +108,7 @@ VIEW_KEYS = (
 PANEL_KEYS = ("ps", "pw", "pc")
 MAX_CHANGES = 400  # rows of the changes table
 MAX_LABELS = 60  # labels drawn in a 3D view
+MAX_DOUBTFUL = 80  # rows of a panel's "doubtful sites that matter"
 STRUCTURE_FILES = (".cif", ".mmcif", ".pdb", ".ent")
 
 
@@ -119,6 +136,68 @@ def parsed(structure: Structure) -> pdb.Parsed:
         cache.set(key, found, CACHE_SECONDS)
     assert isinstance(found, pdb.Parsed)
     return found
+
+
+def environment_of(structure: Structure, chains: pdb.Parsed) -> environment.Environment:
+    """Where each residue of the structure sits (`structures.environment`): from its own
+    atoms, so the same for every ancestor and kept like its chains."""
+    key = f"structure-env:v2:{structure.id}"
+    found = cache.get(key)
+    if found is None:
+        try:
+            data = storage.read_bytes(structure.storage_key)
+            found = environment.measure(pdb.atoms(data, chains), chains)
+            ss, source = secondary.assign(data, chains)
+            found = dataclasses.replace(found, secondary=ss, secondary_source=source)
+        except Exception as exc:  # a file gone, or one this cannot measure
+            found = environment.Environment(
+                {}, note=f"This structure could not be measured ({exc})."
+            )
+        cache.set(key, found, CACHE_SECONDS)
+    assert isinstance(found, environment.Environment)
+    return found
+
+
+@dataclass(frozen=True)
+class ColumnTracks:
+    """What one attached structure says about each column of an alignment, for the
+    alignment viewer's tracks: the structure and chain covering most columns."""
+
+    label: str  # "2DN2 chain B"
+    secondary: list[str]  # per column: "H", "E", "-" (coil) or "" (no residue there)
+    rsa: list[float | None]
+
+
+def column_tracks(job: Job, aligner: str, alignment: dict[str, str]) -> ColumnTracks | None:
+    """The structure-derived tracks for `alignment` (the job's aligned extant rows)."""
+    width = len(next(iter(alignment.values()), ""))
+    best: tuple[int, Loaded, pdb.Chain, list[int | None]] | None = None
+    for structure in attached(job):
+        one = load(structure, aligner, alignment)
+        if one.chains is None:
+            continue
+        for chain in one.chains.chains:
+            cols = one.columns(chain, alignment)
+            covered = sum(c is not None for c in cols)
+            if covered and (best is None or covered > best[0]):
+                best = (covered, one, chain, cols)
+    if best is None:
+        return None
+    _, one, chain, cols = best
+    assert one.chains is not None
+    env = environment_of(one.structure, one.chains)
+    secondary = [""] * width
+    rsa: list[float | None] = [None] * width
+    for residue, column in zip(chain.residues, cols, strict=True):
+        if column is None or column >= width:
+            continue
+        key = pdb.key(chain.id, residue)
+        secondary[column] = env.secondary.get(key, "-")
+        place = env.places.get(key)
+        rsa[column] = place.rsa if place else None
+    if not env.secondary:
+        secondary = [""] * width
+    return ColumnTracks(f"{one.structure.label} chain {chain.id}", secondary, rsa)
 
 
 def chain_maps(
@@ -152,9 +231,16 @@ def carried(selection: Any, name: str, came_from: str) -> str:
     return same[0] if same else ""
 
 
-def node_pp(selection: Any, node: str, row: str) -> list[float] | None:
-    """The posterior probability of `node`'s state at every column, where the gap version
-    keeps IQ-TREE's residues (one ranged read of the posteriors table)."""
+Posteriors = tuple[list[float], list[tuple[str, float]], list[tuple[tuple[str, float], ...]]]
+ALTERNATIVE_PP = 0.1  # the strip's tiles under a sequence: other states at least this likely
+ALTERNATIVE_ROWS = 3  # and at most this many of them
+
+
+def node_posteriors(selection: Any, node: str, row: str) -> Posteriors | None:
+    """At every column, the posterior probability of `node`'s state, the runner-up state
+    with its own (what AltAll would put there), and every other state at least
+    `ALTERNATIVE_PP` likely (most likely first, at most `ALTERNATIVE_ROWS`), where the gap
+    version keeps IQ-TREE's residues (one ranged read of the posteriors table)."""
     if selection.version not in (ancestors.ORIGINAL, *gaps.MASKING):
         return None
     name = "ancestors_posteriors.tsv"
@@ -164,7 +250,14 @@ def node_pp(selection: Any, node: str, row: str) -> list[float] | None:
     dists = ancestors.distributions(selection.read_node(name, node), node)
     if len(dists) != len(row):
         return None
-    return [dict(dist).get(state.upper(), 0.0) for dist, state in zip(dists, row, strict=True)]
+    pp, alternatives, others = [], [], []
+    for dist, state in zip(dists, row, strict=True):
+        pp.append(dict(dist).get(state.upper(), 0.0))
+        rest = [(s, p) for s, p in dist if s != state.upper()]
+        alternatives.append(rest[0] if rest else ("", 0.0))
+        plausible = [(s, p) for s, p in rest if p >= ALTERNATIVE_PP]
+        others.append(tuple(plausible[:ALTERNATIVE_ROWS]) if state != mapping.GAP else ())
+    return pp, alternatives, others
 
 
 @dataclass(frozen=True)
@@ -177,6 +270,8 @@ class Shown:
     row: str
     pp: list[float] | None
     extant: bool
+    alternatives: list[tuple[str, float]] | None = None  # per column: the runner-up state
+    others: list[tuple[tuple[str, float], ...]] | None = None  # per column: plausible others
 
     @property
     def residues(self) -> str:
@@ -372,6 +467,153 @@ def path_steps(
     return colours.Steps(branches, of_column), notes
 
 
+def place_text(place: environment.Place | None) -> str:
+    """A residue's surroundings in a few words, for the changes table."""
+    if place is None:
+        return ""
+    parts = [place.region] if place.region else []
+    if place.near_ligand:
+        parts.append(f"{place.ligand_name} {place.distance:.1f} Å")
+    return " · ".join(parts)
+
+
+CATEGORIES = {
+    "changes": "Changes",
+    "differs": "Differs from the structure",
+    "doubtful": f"Uncertain (PP < {doubt.DOUBTFUL:g})",
+    "selected": "Positive selection",  # with its model and threshold (`site_tally`)
+}
+
+
+@dataclass
+class SiteSelection:
+    """codeml's site models on the page's alignment, by alignment column (from 0): one
+    model's mean dN/dS per site (from codeml/sites.tsv) and the columns it places under
+    positive selection (P(dN/dS > 1) > 0.95, Bayes empirical Bayes)."""
+
+    model: str
+    omega: dict[int, float]
+    positive: set[int]
+    significant: bool  # one of the model's tests is significant at 5%
+
+
+def site_selection(selection: Any) -> SiteSelection | None:
+    """For the page's aligner: from the combination shown if codeml ran on it, else that
+    aligner's first codeml combination. M8, else M2a (the models with BEB); mean dN/dS
+    also from M3 when neither ran. beb.tsv for jobs before sites.tsv (no mean dN/dS)."""
+    from phylobot import selection as reading
+
+    files = selection.results
+    aligner = selection.combination["aligner"]
+    combos = [
+        c["key"] for c in selection.summary.get("combinations", [])
+        if c.get("aligner") == aligner and f"{c['key']}/codeml/codeml.tsv" in files.keys
+    ]  # fmt: skip
+    if not combos:
+        return None
+    key = selection.combination["key"] if selection.combination["key"] in combos else combos[0]
+    folder = f"{key}/codeml"
+    tests = (
+        {t.name: t for t in results.codeml_tests(files.read(f"{folder}/selection.tsv"))}
+        if f"{folder}/selection.tsv" in files.keys
+        else {}
+    )
+    rows: dict[str, list[dict[str, str]]] = {}
+    if f"{folder}/sites.tsv" in files.keys:
+        for row in alignview.read_rows(files.read(f"{folder}/sites.tsv")):
+            rows.setdefault(row["model"], []).append(row)
+    elif f"{folder}/beb.tsv" in files.keys:
+        for row in alignview.read_rows(files.read(f"{folder}/beb.tsv")):
+            rows.setdefault(row["model"], []).append(row)
+    model = next((m for m in ("M8", "M2a", "M3") if m in rows), "")
+    if not model:
+        return None
+    positive = {int(r["site"]) - 1 for r in rows[model]
+                if float(r["p_positive"]) > reading.SITE_P}  # fmt: skip
+    omega = {int(r["site"]) - 1: float(r["mean_omega"]) for r in rows[model] if "method" in r}
+    significant = any(
+        tests[name].significant for name in results.SITE_TESTS.get(model, ()) if name in tests
+    )
+    return SiteSelection(model, omega, positive if model != "M3" else set(), significant)
+
+
+def site_tally(
+    mine: list[mapping.Site],
+    env: environment.Environment,
+    compared: bool,
+    selected: SiteSelection | None = None,
+) -> dict[str, Any] | None:
+    """Where the panel's marked sites fall on its focus chain, against all its sites."""
+    if not env.measured:
+        return None
+    background = [s.key for s in mine if s.mapped]
+    marked = {}
+    if compared:
+        marked["changes"] = {s.key for s in mine if s.change}
+    marked["differs"] = {s.key for s in mine if s.differs}
+    if any(s.pp is not None for s in mine):
+        marked["doubtful"] = {s.key for s in mine if s.pp is not None and s.pp < doubt.DOUBTFUL}
+    if selected is not None and selected.positive:
+        marked["selected"] = {s.key for s in mine if s.column in selected.positive and s.mapped}
+    rows = environment.tally(env.places, background, marked)
+    if not rows:
+        return None
+    labels = dict(CATEGORIES)
+    if selected is not None:
+        labels["selected"] = (
+            f"Positive selection ({selected.model}, P > 0.95"
+            + ("" if selected.significant else "; test n.s.")
+            + ")"
+        )
+    categories = [(key, labels[key], len(chosen)) for key, chosen in marked.items()]
+    return {
+        "categories": categories,
+        "figure": composition.figure(rows, categories),
+        "rows": [
+            {
+                "label": row.label,
+                "sites": row.sites,
+                "key": row.key,
+                "counts": [row.counts[key] for key in marked],
+            }  # fmt: skip
+            for row in rows
+        ],
+        "background": sum(r.sites for r in rows if not r.key.startswith("ligand:")),
+    }
+
+
+def alternative_tiles(
+    painted: Shown, column: int | None, palette: str
+) -> list[dict[str, str] | None]:
+    """The strip's tiles under the painted sequence at one column: its other plausible
+    states, each in the colour of its own probability."""
+    if painted.others is None or column is None or column >= len(painted.others):
+        return []
+    out: list[dict[str, str] | None] = []
+    for state, p in painted.others[column]:
+        colour = colours.hexed(ancestors.rgb(p, palette))
+        out.append(
+            {
+                "state": state,
+                "colour": colour,
+                "tip": f"{state} {p:.2f}",
+                "style": f"background: {colour}; color: {colours.text_colour(colour)}",
+            }
+        )
+    return out
+
+
+def site_label(scheme: str, site: mapping.Site, reverse_: bool) -> str:
+    """A marked site's label: against the structure (K300R: its residue, the column, the
+    ancestor's), or between the two sequences, always named from the first to the second."""
+    if site.column is None:
+        return ""
+    if scheme == "differs":
+        return change_label(site.residue.aa, site.column, site.state)
+    a, b = (site.other, site.state) if reverse_ else (site.state, site.other)
+    return change_label(a, site.column, b)
+
+
 @dataclass(frozen=True)
 class ChangeRow:
     label: str
@@ -381,6 +623,13 @@ class ChangeRow:
     pp: float | None
     other_pp: float | None
     when: str = ""  # the branch(es) of the path it changed on
+    context: list[str] = field(default_factory=list)  # per panel: "core · HEM 4.1 Å"
+
+    @property
+    def cells(self) -> list[tuple[str, str]]:
+        """Per panel: the residue, and its surroundings."""
+        context = self.context or [""] * len(self.where)
+        return list(zip(self.where, context, strict=True))
 
     @property
     def on_structure(self) -> bool:
@@ -408,8 +657,11 @@ def view_context(job: Job, selection: Any, query: Any, structures: list[Structur
     def shown(which: str, name: str) -> Shown:
         if name in selection.ancestors:
             row = selection.ancestors[name]
+            found = node_posteriors(selection, name, row)
             return Shown(which, name, ancestor_names.label(name, called), row,
-                         node_pp(selection, name, row), False)  # fmt: skip
+                         found[0] if found else None, False,
+                         found[1] if found else None,
+                         found[2] if found else None)  # fmt: skip
         return Shown(which, name, name, alignment[name], None, True)
 
     first = shown(A, node)
@@ -434,10 +686,12 @@ def view_context(job: Job, selection: Any, query: Any, structures: list[Structur
     if structures:
         loaded = [load(s, combo["aligner"], alignment) for s in structures]
         steps = path_steps(selection, alignment, first, second, called)
-        context |= board(job, query, loaded, alignment, first, second, palette, steps)
+        context |= board(job, query, loaded, alignment, first, second, palette, steps,
+                         site_selection(selection))  # fmt: skip
         view |= context["view"]
+    context["view_query"] = urlencode(view, doseq=True)
     context["canonical_url"] = (
-        reverse("structure_viewer", args=[job.id]) + "?" + urlencode(view, doseq=True)
+        reverse("structure_viewer", args=[job.id]) + "?" + context["view_query"]
     )
     return context
 
@@ -451,6 +705,7 @@ def board(
     second: Shown | None,
     palette: str,
     path: tuple[colours.Steps | None, dict[int, list[str]]],
+    selected: SiteSelection | None = None,
 ) -> dict[str, Any]:
     """The page's panels painted: for each, its structure's chains tied to the alignment,
     every residue's colour in the chosen scheme, its sequence strip; and for the page the
@@ -460,7 +715,9 @@ def board(
     panels = choose_panels(query, loaded, fits, second is not None)
     steps, path_notes = path
     has_pp = any(sequences[p.which].pp is not None for p in panels)
-    schemes = colours.available(second is not None, has_pp, steps is not None)
+    schemes = colours.available(
+        second is not None, has_pp, steps is not None, bool(selected and selected.omega)
+    )
     default = "changes" if second is not None else "pp" if has_pp else "differs"
     scheme = _choice(query, "scheme", schemes, default)
     link = _on(query, "link", True)
@@ -481,6 +738,7 @@ def board(
     shown_panels: list[dict[str, Any]] = []
     data_panels: list[dict[str, Any]] = []
     focused: list[list[mapping.Site]] = []  # each panel's focus chain
+    places: list[dict[str, environment.Place]] = []  # each panel's residues' surroundings
     for index, panel in enumerate(panels):
         one = panel.loaded
         painted = sequences[panel.which]
@@ -494,6 +752,7 @@ def board(
         shown_panels.append(entry)
         if one.chains is None:
             focused.append([])
+            places.append({})
             data_panels.append({"file": "", "keys": [], "error": True})
             continue
         focus = panel.chain if panel.chain in one.maps else ""
@@ -510,7 +769,12 @@ def board(
             if chain.id == focus:
                 mine = found
         focused.append(mine)
-        paint = colours.paint(scheme, sites, palette, one.structure.predicted, reverse_, steps)
+        env = environment_of(one.structure, one.chains)
+        places.append(env.places)
+        paint = colours.paint(
+            scheme, sites, palette, one.structure.predicted, reverse_, steps,
+            selected.omega if selected else None, selected.model if selected else "",
+        )  # fmt: skip
         if scheme == "changes":
             marked = [i for i, s in enumerate(sites) if s.change]
         elif scheme == "differs":
@@ -519,19 +783,19 @@ def board(
             marked = [i for i, s in enumerate(sites) if s.column in steps.of_column]
         else:
             marked = []
-        labels = {}
-        for i in marked[:MAX_LABELS]:
-            s = sites[i]
-            if s.column is None:
-                continue
-            if scheme == "differs":
-                labels[i] = change_label(s.residue.aa, s.column, s.state)
-            else:  # always named from the first sequence to the second
-                a, b = (s.other, s.state) if reverse_ else (s.state, s.other)
-                labels[i] = change_label(a, s.column, b)
+        every_label = {i: text for i in marked if (text := site_label(scheme, sites[i], reverse_))}
+        labels = {i: every_label[i] for i in marked[:MAX_LABELS] if i in every_label}
         between = mapping.between(mine, painted.row, other.row if other else "")
         notes = {
-            s.key: "; ".join(path_notes.get(s.column, [])) for s in sites if s.column is not None
+            s.key: "; ".join(
+                part
+                for part in (
+                    env.places[s.key].describe() if s.key in env.places else "",
+                    "; ".join(path_notes.get(s.column, []) if s.column is not None else []),
+                )
+                if part
+            )
+            for s in sites
         }
         colour_of = dict(zip((s.key for s in sites), paint.colours, strict=True))
         after = {b.after: b for b in between}
@@ -543,6 +807,7 @@ def board(
                 {
                     "site": site,
                     "tip": tip(site, painted, other, notes.get(site.key, "")),
+                    "colour": colour,
                     "tick": site.residue.number % 10 == 0 and not site.residue.icode,
                     "between": after.get(site.key),
                     "a": states.get(A, ""),
@@ -550,10 +815,27 @@ def board(
                     # the painted sequence's cell has the colour; the other's where they differ
                     "a_style": style if panel.which == A or site.change else "",
                     "b_style": style if panel.which == B or site.change else "",
+                    "ss": env.secondary.get(site.key, ""),
+                    "place": env.places.get(site.key),
+                    "others": alternative_tiles(painted, site.column, palette),
                 }
             )
+        rows = max((len(c["others"]) for c in entry["strip"]), default=0)
+        for cell in entry["strip"]:
+            cell["others"] += [None] * (rows - len(cell["others"]))
+        entry["other_rows"] = range(rows)
         entry |= {
+            # For the PyMOL / ChimeraX download (`export`), never drawn by the template.
+            "sites": sites,
+            "colours": paint.colours,
+            "places": env.places,
+            "env": env,
+            "tally": site_tally(mine, env, second is not None, selected),
+            "doubtful": doubt.rows(mine, env.places, painted.alternatives),
+            "doubt_plot": doubt.plot(mine, env.places) if painted.pp else None,
+            "labels": every_label,
             "focus": focus,
+            "file_stem": download_name("phylobot", one.structure.label, focus, painted.name),
             "focus_map": one.maps.get(focus),
             "residues": len(mine),
             "legend": paint.legend,
@@ -610,7 +892,7 @@ def board(
                 entry["superposition"] = fitted
                 data["matrix"] = fitted.matrix
 
-    changes = change_rows(first, second, focused, path_notes) if second else []
+    changes = change_rows(first, second, focused, path_notes, places) if second else []
     view: dict[str, Any] = {
         "ps": [p.loaded.id for p in panels],
         "pw": [p.which for p in panels],
@@ -649,6 +931,17 @@ def board(
         "changes_total": len(changes),
         "changes_on_structure": sum(c.on_structure for c in changes),
         "insertion_colour": colours.INSERTION,
+        "core_percent": round(environment.CORE_RSA * 100),
+        "near_angstroms": f"{environment.NEAR:g}",
+        "contact_angstroms": f"{environment.CONTACT:g}",
+        "doubtful_threshold": f"{doubt.DOUBTFUL:g}",
+        "region_colours": doubt.REGION_COLOURS,
+        "any_doubt": any(p.get("doubt_plot") or p.get("doubtful") for p in shown_panels),
+        "max_doubtful": MAX_DOUBTFUL,
+        "alternative_pp": f"{ALTERNATIVE_PP:g}",
+        "any_secondary": any(p.get("env") and p["env"].secondary for p in shown_panels),
+        "selection_model": selected.model if selected and selected.positive else "",
+        "any_measured": any(p.get("env") and p["env"].measured for p in shown_panels),
     }
 
 
@@ -657,6 +950,7 @@ def change_rows(
     second: Shown,
     focused: list[list[mapping.Site]],
     path_notes: dict[int, list[str]],
+    places: list[dict[str, environment.Place]] | None = None,
 ) -> list[ChangeRow]:
     """Every column where the two sequences differ, and the residue of each panel's
     structure (its focus chain) that the column falls on."""
@@ -667,9 +961,12 @@ def change_rows(
             continue
         kind = "lost" if b == mapping.GAP else "gained" if a == mapping.GAP else "sub"
         where = []
-        for sites in at:
+        context = []
+        for i, sites in enumerate(at):
             s = sites.get(column)
             where.append(f"{s.chain} {s.residue.name} {s.residue.label}" if s else "")
+            place = places[i].get(s.key) if s and places and i < len(places) else None
+            context.append(place_text(place))
         when = "; ".join(n.split(" on ", 1)[-1] for n in path_notes.get(column, []))
         rows.append(
             ChangeRow(
@@ -680,6 +977,7 @@ def change_rows(
                 first.pp[column] if first.pp and a != mapping.GAP else None,
                 second.pp[column] if second.pp and b != mapping.GAP else None,
                 when,
+                context,
             )
         )
     return rows
@@ -737,6 +1035,191 @@ def page(request: HttpRequest, job_id: str) -> HttpResponse:
         return response
     context |= manage_context(job, selection, structures)
     return render(request, "phylobot/structure.html", context)
+
+
+def selections_of(site: mapping.Site, place: environment.Place | None) -> tuple[str, ...]:
+    """The named selections (`scripts.SELECTIONS`) a residue belongs to."""
+    near = ("pb_near_ligand",) if place is not None and place.near_ligand else ()
+    if not site.mapped:
+        return ("pb_unmapped", *near)
+    found = list(near)
+    if site.change:
+        found.append("pb_changes")
+    if site.differs:
+        found.append("pb_differs")
+    if site.pp is not None and site.pp < doubt.DOUBTFUL:
+        found.append("pb_uncertain")
+        if place is not None and doubt.matters(place):
+            found.append("pb_uncertain_matters")
+    if site.state == mapping.GAP:
+        found.append("pb_absent")
+    return tuple(found)
+
+
+def script_rows(entry: dict[str, Any]) -> list[scripts.Row]:
+    """A painted panel's residues, as the scripts take them."""
+    rows = []
+    places: dict[str, environment.Place] = entry["places"]
+    for i, (site, colour) in enumerate(zip(entry["sites"], entry["colours"], strict=True)):
+        residue = site.residue
+        place = places.get(site.key)
+        rows.append(
+            scripts.Row(
+                site.chain, residue.number, residue.icode, residue.name, colour, site.column,
+                site.state, site.pp, site.other, site.other_pp, entry["labels"].get(i, ""),
+                selections_of(site, place), i,
+                place.region if place else "", place.rsa if place else None,
+                place.ligand if place else "", place.distance if place else None,
+            )
+        )  # fmt: skip
+    return rows
+
+
+def download_name(*parts: str) -> str:
+    kept = "-".join(re.sub(r"[^A-Za-z0-9._-]+", "_", p).strip("_") for p in parts if p)
+    return kept[:120] or "structure"
+
+
+def panel_of(request: HttpRequest, job_id: str) -> tuple[Job, Any, dict[str, Any], dict[str, Any]]:
+    """The page's own address plus `panel`, recomputed: the job, the selection, the page's
+    context and that panel's entry. 404 for a panel that is not there or has no sites."""
+    job = get_object_or_404(Job.objects.for_user(request.user), id=job_id)
+    selection = views.select_ancestor(job, request.GET)
+    structures = attached(job)
+    if selection is None or not structures:
+        raise Http404("nothing to export")
+    context = view_context(job, selection, request.GET, structures)
+    panels = context.get("panels", [])
+    index = request.GET.get("panel", "0")
+    if not index.isdigit() or int(index) >= len(panels) or "sites" not in panels[int(index)]:
+        raise Http404("no such panel")
+    return job, selection, context, panels[int(index)]
+
+
+UNCERTAIN_COLUMNS = (
+    "column", "chain", "number", "structure_residue", "where", "relative_accessibility",
+    "ligand", "ligand_distance", "why", "ancestor", "state", "pp", "runner_up", "runner_up_pp",
+)  # fmt: skip
+
+
+def uncertain_rows(entry: dict[str, Any]) -> list[list[Any]]:
+    """A panel's "uncertain sites that matter", every row (the page shows the first
+    MAX_DOUBTFUL), numbers unrounded, alignment columns from 1 as on the page."""
+    painted: Shown = entry["painted"]
+    out: list[list[Any]] = []
+    for row in entry["doubtful"]:
+        chain, _, number = row.key.partition(":")
+        place = row.place
+        out.append([
+            row.column + 1, chain, number, row.own, place.region,
+            place.rsa, place.ligand, place.distance, "; ".join(row.reasons), painted.label,
+            row.state, row.pp, row.alternative, row.alternative_pp if row.alternative else None,
+        ])  # fmt: skip
+    return out
+
+
+@require_GET
+def uncertain_export(request: HttpRequest, job_id: str, fmt: str) -> HttpResponse:
+    """One panel's "uncertain sites that matter" as CSV or Excel."""
+    if fmt not in ("csv", "xlsx"):
+        raise Http404
+    job, selection, _context, entry = panel_of(request, job_id)
+    structure: Structure = entry["structure"]
+    painted: Shown = entry["painted"]
+    rows = [["" if v is None else str(v) for v in r] for r in uncertain_rows(entry)]
+    name = download_name("phylobot", structure.label, entry["focus"], painted.name, "uncertain")
+    if fmt == "csv":
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(UNCERTAIN_COLUMNS)
+        writer.writerows(rows)
+        response = HttpResponse(out.getvalue(), content_type="text/csv; charset=utf-8")
+    else:
+        from phylobot import sites_excel  # openpyxl: only needed here
+
+        about = [
+            ("Job", job.name or str(job.id)), ("Job ID", str(job.id)),
+            ("Combination", selection.combination["key"]),
+            ("Table", f"Uncertain sites that matter: {painted.label} on {structure.label}, "
+                      f"chain {entry['focus']}"),
+            ("Notes", f"Sites whose state has probability under {doubt.DOUBTFUL:g} that are in "
+                      f"the core, at an interface or within {environment.NEAR:g} Å of a ligand. "
+                      "Columns are alignment columns, from 1."),
+        ]  # fmt: skip
+        response = HttpResponse(
+            sites_excel.results_workbook(list(UNCERTAIN_COLUMNS), rows, about, "Uncertain sites"),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    response["Content-Disposition"] = f'attachment; filename="{name}.{fmt}"'
+    return response
+
+
+@require_GET
+def strip_figure_view(request: HttpRequest, job_id: str) -> HttpResponse:
+    """One panel's "Sequence on the structure" strip as an SVG file, wrapped into lines
+    (`structures.strip_figure`). The page makes its PNG from this in the browser."""
+    _job, _selection, context, entry = panel_of(request, job_id)
+    env = entry["env"]
+    second: Shown | None = context.get("second")
+    painted: Shown = entry["painted"]
+    tracks = strip_figure.Tracks(
+        structure=entry["structure"].label,
+        first=context["first"].label,
+        second=second.label if second else "",
+        painted=painted.label,
+        secondary=bool(env.secondary),
+        secondary_note="" if env.secondary_source == "file" else "*",
+        measured=bool(env.measured),
+        other_rows=len(entry["other_rows"]),
+        which=entry["which"],
+    )
+    title = f"{painted.label} on {entry['structure'].label}, chain {entry['focus']}"
+    response = HttpResponse(strip_figure.svg(entry["strip"], tracks, title),
+                            content_type="image/svg+xml; charset=utf-8")  # fmt: skip
+    if request.GET.get("download"):
+        name = download_name("phylobot", entry["structure"].label, entry["focus"], painted.name)
+        response["Content-Disposition"] = f'attachment; filename="{name}-sequence.svg"'
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@require_GET
+def export(request: HttpRequest, job_id: str) -> HttpResponse:
+    """One panel of the page as a ZIP for PyMOL and ChimeraX (`structures.scripts`): the
+    structure file, scripts that colour it as the page does and name the sites worth a
+    look, and a table of every residue. The address is the page's own plus `panel`."""
+    job, selection, context, entry = panel_of(request, job_id)
+    structure: Structure = entry["structure"]
+    painted: Shown = entry["painted"]
+    second: Shown | None = context.get("second")
+    other = None if second is None else (second if painted.which == A else context["first"])
+    header = scripts.Header(
+        f"{painted.label} on {structure.label}"
+        + (f", compared with {other.label}" if other else ""),
+        colours.SCHEMES[context["display"]["scheme"]],
+        str(job.id),
+        selection.combination["key"],
+        "cif" if structure.format == pdb.CIF else "pdb",
+    )
+    rows = script_rows(entry)
+    try:
+        data = storage.read_bytes(structure.storage_key)
+    except Exception as exc:
+        raise Http404("the structure's file is gone") from exc
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(header.file_name, data)
+        archive.writestr("phylobot.pml", scripts.pymol(header, rows))
+        archive.writestr("phylobot.cxc", scripts.chimerax(header, rows))
+        archive.writestr("phylobot.defattr", scripts.defattr(rows))
+        archive.writestr(
+            "sites.tsv", scripts.table(rows, painted.label, other.label if other else "")
+        )
+        archive.writestr("README.txt", scripts.readme(header))
+    name = download_name("phylobot", structure.label, painted.name)
+    response = HttpResponse(buffer.getvalue(), content_type="application/zip")
+    response["Content-Disposition"] = f'attachment; filename="{name}.zip"'
+    return response
 
 
 @require_GET

@@ -228,3 +228,14 @@ document.addEventListener("click", async (event) => {
   }
   setTimeout(() => { label.textContent = was; }, 1600);
 });
+
+// "Compare each alignment's best N models" (_ancestor_analogs.html): the words follow the
+// slider as it moves; the comparison reloads only when it is let go (the form's change).
+document.addEventListener("input", (event) => {
+  const range = event.target.closest && event.target.closest("[data-top-range]");
+  if (!range) return;
+  const says = range.parentElement.querySelector("[data-top-says]");
+  const n = Number(range.value);
+  if (!says) return;
+  says.textContent = n >= Number(range.max) ? "every model" : n === 1 ? "best model" : `best ${n} models`;
+});

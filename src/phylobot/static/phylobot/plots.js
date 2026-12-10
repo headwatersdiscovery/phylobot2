@@ -2,7 +2,9 @@
 // data-filename="..."> saves the figure's own SVG, drawn in the browser from the page's
 // markup (plot styles are SVG attributes, so the file looks as shown, without the
 // page's CSS and so without the skin). Elements classed "hover" or "guide" are left
-// out. Delegated, so it keeps working after HTMX swaps.
+// out. A button with data-svg-src saves the SVG file at that address instead (drawn on
+// the server, such as the structure page's wrapped sequence strip), and names it by its
+// data-filename. Delegated, so it keeps working after HTMX swaps.
 (() => {
   function save(blob, filename) {
     const link = document.createElement("a");
@@ -22,19 +24,14 @@
     }
     return new XMLSerializer().serializeToString(copy);
   }
-  document.addEventListener("click", (event) => {
-    const button = event.target.closest && event.target.closest("[data-plot-download]");
-    if (!button) return;
-    const figure = button.closest("figure");
-    const svg = figure.querySelector(":scope > svg");
-    const text = standalone(svg);
-    const name = figure.dataset.filename;
-    if (button.dataset.plotDownload === "svg") {
+  function download(kind, svg, text, name) {
+    if (kind === "svg") {
       save(new Blob([text], { type: "image/svg+xml" }), `${name}.svg`);
       return;
     }
-    const scale = 3;  // print quality
     const box = svg.viewBox.baseVal;
+    // Print quality, within what a canvas can hold (a long strip is wide).
+    const scale = Math.max(1, Math.min(3, 16000 / Math.max(box.width, box.height)));
     const image = new Image();
     image.onload = () => {
       const canvas = document.createElement("canvas");
@@ -44,6 +41,24 @@
       canvas.toBlob((blob) => save(blob, `${name}.png`), "image/png");
     };
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
+  }
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest && event.target.closest("[data-plot-download]");
+    if (!button) return;
+    const kind = button.dataset.plotDownload;
+    if (button.dataset.svgSrc) {
+      fetch(button.dataset.svgSrc, { credentials: "same-origin" })
+        .then((response) => (response.ok ? response.text() : Promise.reject(response.status)))
+        .then((text) => {
+          const svg = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
+          download(kind, svg, text, button.dataset.filename || "figure");
+        })
+        .catch(() => alert("The figure could not be made. Reload the page and try again."));
+      return;
+    }
+    const figure = button.closest("figure");
+    const svg = figure.querySelector(":scope > svg");
+    download(kind, svg, standalone(svg), figure.dataset.filename);
   });
 })();
 

@@ -129,6 +129,14 @@
       const url = "{% url 'esr_combination_options' %}?job=" + encodeURIComponent(input.value);
       htmx.ajax("GET", url, { target: "#esr-combinations", swap: "innerHTML" });
     });
+    // Step 2: the note under the model menu shows only while the best fit is chosen.
+    document.addEventListener("change", (event) => {
+      const menu = event.target.closest && event.target.closest("#esr-combination");
+      if (!menu) return;
+      document.querySelectorAll("[data-best-note]").forEach((note) => {
+        note.hidden = menu.value !== menu.dataset.best;
+      });
+    });
     list.addEventListener("htmx:afterSwap", markChosen);
     document.body.addEventListener("htmx:afterSettle", markChosen);
   })();

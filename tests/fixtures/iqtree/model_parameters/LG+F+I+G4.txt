@@ -1,0 +1,39 @@
+SUBSTITUTION PROCESS
+--------------------
+
+Model of substitution: LG+F+I+G4
+
+State frequencies: (empirical counts from alignment)
+
+  pi(A) = 0.0575
+  pi(R) = 0.0444
+  pi(N) = 0.0640
+  pi(D) = 0.0584
+  pi(C) = 0.0120
+  pi(Q) = 0.0407
+  pi(E) = 0.0593
+  pi(G) = 0.0460
+  pi(H) = 0.0374
+  pi(I) = 0.0617
+  pi(L) = 0.0911
+  pi(K) = 0.0570
+  pi(M) = 0.0253
+  pi(F) = 0.0386
+  pi(P) = 0.0591
+  pi(S) = 0.0937
+  pi(T) = 0.0512
+  pi(W) = 0.0113
+  pi(Y) = 0.0367
+  pi(V) = 0.0549
+
+Model of rate heterogeneity: Invar+Gamma with 4 categories
+Proportion of invariable sites: 0.0484
+Gamma shape alpha: 1.1826
+
+ Category  Relative_rate  Proportion
+  0         0              0.0484
+  1         0.1806         0.2379
+  2         0.5523         0.2379
+  3         1.0769         0.2379
+  4         2.3938         0.2379
+Relative rates are computed as MEAN of the portion of the Gamma distribution falling in the category.

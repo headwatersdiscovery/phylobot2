@@ -21,7 +21,18 @@ from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
-from phylobot import ancestors, branch_site, jobs, manifest, storage, trees, workload
+from phylobot import (
+    analogs,
+    ancestor_names,
+    ancestors,
+    branch_site,
+    jobs,
+    joined,
+    manifest,
+    storage,
+    trees,
+    workload,
+)
 from phylobot.models import Job
 
 logger = logging.getLogger(__name__)
@@ -56,6 +67,10 @@ class Panel:
     tests: list[Job] = field(default_factory=list)  # on the same tree, any combination
     existing: Job | None = None  # this very test, already run or running
     query: dict[str, str] = field(default_factory=dict)  # for the viewer's URL
+    # codeml's site models for this alignment: on this very tree (True), only on others
+    # (False, with their labels and the viewer on each), or not run (None)
+    beside_site_models: bool | None = None
+    site_model_trees: list[tuple[str, str]] = field(default_factory=list)
 
 
 def node_options(newick: str) -> list[NodeOption]:
@@ -93,6 +108,201 @@ def tests_on(owner: Any, tree: str) -> list[Job]:
     )
 
 
+def codeml_trees(summary: dict[str, Any], keys: set[str], read: Any, aligner: str, code: int,
+                 ) -> list[tuple[dict[str, Any], str]]:  # fmt: skip
+    """The combinations of `aligner` that codeml's site models ran on, each with its
+    `branch_site.tree_key`: a branch-site test with the same key ran on the same codon
+    alignment and branching order, so its log-likelihoods compare with theirs. `read`
+    takes a path under results/ and returns text (the job page's joined reader)."""
+    alignment = f"{aligner}/alignment.cds.fasta"
+    if alignment not in keys:
+        return []
+    out = []
+    codons: bytes | None = None
+    for combo in summary.get("combinations", []):
+        key = combo["key"]
+        if combo.get("aligner") != aligner or f"{key}/codeml/codeml.tsv" not in keys:
+            continue
+        if f"{key}/tree.nwk" not in keys:
+            continue
+        codons = codons if codons is not None else read(alignment).encode()
+        out.append((combo, branch_site.tree_key(codons, read(f"{key}/tree.nwk"), code)))
+    return out
+
+
+def tests_from(job: Job) -> list[Job]:
+    """The branch-site tests run from this job's tree viewer, oldest first (cancelled ones
+    left out: they say nothing)."""
+    return list(
+        Job.objects.for_user(job.owner)
+        .filter(params__branch_site_of__job=str(job.id))
+        .exclude(status=Job.Status.CANCELLED)
+        .order_by("created_at")
+    )
+
+
+def result_of(test: Job) -> Result | None:
+    """A finished test's result, read from its own files."""
+    if test.status != Job.Status.SUCCEEDED:
+        return None
+    prefix = manifest.results_prefix(test)
+    keys = manifest.paths(test, "branch_site/")
+    try:
+        return results(lambda relative: storage.read_bytes(prefix + relative).decode(), keys)
+    except Exception:  # a damaged or partly deleted job: listed without its numbers
+        logger.exception("branch-site result of %s", test.id)
+        return None
+
+
+@dataclass
+class TestLine:
+    """One branch-site test, listed under the codeml site models of its parent's job."""
+
+    job: Job
+    foreground: str
+    result: Result | None
+    same_tree: bool  # as the site models it is listed under
+    tree_label: str  # the combination whose tree it ran on
+
+
+def attach_tests(job: Job, codeml_results: list[Any], summary: dict[str, Any], keys: set[str],
+                 read: Any, tree_url: Any) -> None:  # fmt: skip
+    """Give each codeml result on the job page (`results.CodemlResult`) the branch-site
+    tests run from this job on its alignment: under the site models on the same tree when
+    there are some, else under the alignment's first, marked as another tree's. Also the
+    link that opens the tree viewer on the site models' own tree, to run one there."""
+    if not codeml_results:
+        return
+    tests = tests_from(job)
+    code = job.params.get("genetic_code") or 1
+    by_aligner: dict[str, list[Any]] = {}
+    for paml in codeml_results:
+        paml.tree_url = tree_url(paml.combination)
+        by_aligner.setdefault(paml.combination.split("/", 1)[0], []).append(paml)
+    for aligner, group in by_aligner.items():
+        mine = [
+            t for t in tests if (t.params.get("branch_site_of") or {}).get("aligner") == aligner
+        ]
+        if not mine:
+            continue
+        trees_ = dict(
+            (c["key"], tree) for c, tree in codeml_trees(summary, keys, read, aligner, code)
+        )
+        for test in mine:
+            of = test.params.get("branch_site_of") or {}
+            home = next((p for p in group if trees_.get(p.combination) == of.get("tree_key")), None)
+            target = home or group[0]
+            target.branch_site.append(
+                TestLine(test, branch_site.describe(of), result_of(test), home is not None,
+                         str(of.get("label") or of.get("combination") or ""))
+            )  # fmt: skip
+
+
+def site_models_beside(of: dict[str, Any], parent: Job) -> dict[str, Any] | None:
+    """For a test's own page: the site models codeml ran in the job it came from, on the
+    same alignment. `same` when one ran on this test's tree (then their log-likelihoods
+    compare with Model A's and the null's); else which trees they ran on, to test there."""
+    if parent.status != Job.Status.SUCCEEDED:
+        return None
+    files = joined.results(parent)
+    if joined.SUMMARY not in files.keys:
+        return None
+    code = parent.params.get("genetic_code") or 1
+    found = codeml_trees(files.summary, files.keys, files.read, str(of.get("aligner", "")), code)
+    if not found:
+        return None
+    viewer = reverse("tree_viewer", args=[parent.id])
+    for combo, tree in found:
+        if tree == of.get("tree_key"):
+            folder = f"{combo['key']}/codeml"
+            rows = read_tsv(files.read(f"{folder}/codeml.tsv"))
+            tests = []
+            if f"{folder}/selection.tsv" in files.keys:
+                tests = read_tsv(files.read(f"{folder}/selection.tsv"))
+            return {
+                "same": True,
+                "label": combo.get("label", combo["key"]),
+                "models": [
+                    {
+                        "model": r["model"],
+                        "lnl": float(r["log_likelihood"]),
+                        "k": int(r["free_parameters"]),
+                        "estimates": r.get("estimates", ""),
+                    }
+                    for r in rows
+                ],  # fmt: skip
+                "tests": [
+                    {
+                        "test": t["test"],
+                        "statistic": float(t["statistic"]),
+                        "p": p_text(float(t["p_value"])),
+                        "significant": float(t["p_value"]) < 0.05,
+                    }
+                    for t in tests
+                ],  # fmt: skip
+            }
+    return {
+        "same": False,
+        "trees": [
+            (
+                combo.get("label", combo["key"]),
+                f"{viewer}?{urlencode({'combination': combo['key']})}#branch-site",
+            )
+            for combo, _tree in found
+        ],
+    }
+
+
+@dataclass(frozen=True)
+class Foreground:
+    """How a test's foreground reads outside its own page: the ancestor's name where the
+    user gave it one, the tree it was marked on, and the extant sequences below it."""
+
+    label: str  # "AncAB (Node2), clade · IQ-TREE (codon)"
+    sequences: list[str]
+
+
+def foreground_of(test: Job, parent: Job, files: Any = None) -> Foreground:
+    """`files`: the parent's joined results (`joined.cached(parent)` if not given)."""
+    of = test.params.get("branch_site_of") or {}
+    node, key = str(of.get("node", "?")), str(of.get("combination", ""))
+    files = files if files is not None else joined.cached(parent)
+    combo: dict[str, Any] = next(
+        (c for c in files.summary.get("combinations", []) if c["key"] == key), {}
+    )
+    tree_label = " · ".join(
+        part for part in (combo.get("tree_label", combo.get("tree", "")), combo.get("model_label"))
+        if part
+    )  # fmt: skip
+    called = node
+    if analogs.MAP in files.keys and ancestor_names.exist(parent):
+        by_clade = bool(parent.params.get("outgroup"))
+        nodes = analogs.placed(analogs.read_map(files.read(analogs.MAP)), by_clade).get(key, {})
+        called = ancestor_names.label(node, ancestor_names.for_nodes(parent, nodes, by_clade))
+    sequences: list[str] = []
+    for name in (f"{key}/tree.rooted.nwk", f"{key}/tree.nwk"):
+        if name in files.keys:
+            tree = trees.load_tree(files.read(name))
+            found = next(
+                (n for n in tree.preorder_node_iter() if branch_site.name(n) == node), None
+            )
+            if found is not None:
+                sequences = sorted(branch_site.leaves_below(found))
+            break
+    scope = "clade" if of.get("scope") == "clade" else "branch"
+    label = f"{called}, {scope}" + (f" · {tree_label}" if tree_label else "")
+    return Foreground(label, sequences)
+
+
+def significant(test: Job) -> bool | None:
+    """Whether a finished test's likelihood-ratio test is significant (None: unknown)."""
+    if not manifest.has(test, "branch_site/test.tsv"):
+        return None
+    text = storage.read_bytes(f"{manifest.results_prefix(test)}branch_site/test.tsv").decode()
+    rows = read_tsv(text)
+    return bool(rows) and float(rows[0]["p_value"]) < 0.05
+
+
 def existing_test(owner: Any, key: str) -> Job | None:
     """The user's test of exactly this analysis (`branch_site.test_key`), if one has
     succeeded or is queued or running: the oldest, so every link leads to the same job.
@@ -115,6 +325,19 @@ def panel(job: Job, combination: dict[str, Any], keys: set[str], newick: str, qu
     tree = branch_site.tree_key(codons, newick, job.params.get("genetic_code") or 1)
     options = node_options(newick)
     out = Panel(available=True, nodes=options, tests=tests_on(job.owner, tree))
+    files = joined.cached(job)
+    code = job.params.get("genetic_code") or 1
+    found = codeml_trees(files.summary, files.keys, files.read, combination["aligner"], code)
+    if found:
+        out.beside_site_models = any(t == tree for _c, t in found)
+        viewer = reverse("tree_viewer", args=[job.id])
+        out.site_model_trees = [
+            (
+                c.get("label", c["key"]),
+                f"{viewer}?{urlencode({'combination': c['key']})}#branch-site",
+            )
+            for c, _t in found
+        ]
     node = query.get("fg", "")
     if node not in {o.name for o in options}:
         return out
@@ -383,10 +606,24 @@ def context(job: Job, keys: list[str], read: Any) -> dict[str, Any]:
         query = {"combination": of.get("combination", ""), "fg": of.get("node", ""),
                  "fg_scope": of.get("scope", "branch")}  # fmt: skip
         tree_url = f"{reverse('tree_viewer', args=[parent.id])}?{urlencode(query)}"
+    result = results(read, set(keys)) if job.status == Job.Status.SUCCEEDED else None
+    beside = site_models_beside(of, parent) if parent is not None else None
+    if beside and beside["same"] and result is not None:
+        names = {"A": "Model A", "A_null": "Null (ω₂ = 1)"}
+        beside["models"] += [
+            {"model": names.get(m["model"], m["model"]), "lnl": float(m["log_likelihood"]),
+             "k": int(m["free_parameters"]), "this": True,
+             "estimates": f"ω₀ = {float(m['omega0']):.3g}; "
+                          f"ω₂ = {float(m['omega2']):.3g} on the foreground"}
+            for m in result.models
+        ]  # fmt: skip
+        for m in beside["models"]:
+            m["aic"] = 2 * m["k"] - 2 * m["lnl"]
     return {
         "branch_site_of": of,
         "branch_site_foreground": branch_site.describe(of),
         "branch_site_parent": parent,
         "branch_site_tree_url": tree_url,
-        "branch_site": results(read, set(keys)) if job.status == Job.Status.SUCCEEDED else None,
+        "branch_site": result,
+        "branch_site_beside": beside,
     }

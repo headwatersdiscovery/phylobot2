@@ -46,6 +46,12 @@ class Source:
     version_label: str  # "Parsimony (shared presence)"
     short_label: str = ""  # "Parsimony (shared)", for prose rather than a table cell
     weight: float = 0.0
+    called: str = ""  # the user's name for the ancestor (`ancestor_names`), or ""
+
+    @property
+    def node_label(self) -> str:
+        """ "AncBeta (Node25)", or the node alone, as the viewers name it."""
+        return f"{self.called} ({self.node})" if self.called else self.node
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,15 @@ class Row:
 
     @property
     def swaps(self) -> list[tuple[str, int, str]]:
+        """The sites this member changes: named in a single-site alternate's variant, read
+        off the sequence for a posterior draw (named only by its number)."""
+        member = self.member
+        if (
+            member.kind == "sample"
+            and member.width == 1
+            and len(self.template) == len(member.sequence)
+        ):
+            return library.parse_swaps("".join(self.member.differences(self.template)))
         return library.parse_swaps(self.member.variant)
 
     @property
@@ -77,7 +92,7 @@ class Row:
     @property
     def description(self) -> str:
         variant = library.variant_label(self.member.variant, self.member.kind)
-        where = f"{self.source.node} · {self.source.label} · {self.source.version_label}"
+        where = f"{self.source.node_label} · {self.source.label} · {self.source.version_label}"
         return f"{variant} of {where}"
 
 
@@ -95,7 +110,7 @@ def fasta(rows: Sequence[Row]) -> str:
 
 MANIFEST_COLUMNS = (
     "name", "variant", "kind", "selected", "length", "support", "weight", "mean_pp",
-    "changes_from_ml", "sites", "combination", "node", "reconstruction",
+    "changes_from_ml", "sites", "combination", "node", "reconstruction", "ancestor_name",
 )  # fmt: skip
 
 
@@ -124,6 +139,7 @@ def manifest(rows: Sequence[Row]) -> str:
                     row.source.combination,
                     row.source.node,
                     row.source.version_label,
+                    row.source.called,
                 )
             )
         )
@@ -177,7 +193,7 @@ def paragraph(m: Methods) -> str:
     axes = m.design.axes
     where = (
         "; ".join(
-            f"{s.node} from {s.label} ({s.short_label or s.version_label})" for s in m.sources
+            f"{s.node_label} from {s.label} ({s.short_label or s.version_label})" for s in m.sources
         )
         or "no ancestors"
     )
@@ -187,9 +203,23 @@ def paragraph(m: Methods) -> str:
             f"an AltAll control carrying the second-most-likely state at every site whose "
             f"alternative reached a posterior probability of {axes.threshold:.2f}"
         )
-    if axes.samples:
+    if axes.draw_sites:
+        drawn = (
+            f"each changing exactly {axes.draw_sites} uncertain site(s): sites drawn "
+            "from the per-site posteriors conditioned on exactly that many departures from "
+            "the maximum-likelihood state, and each new state drawn in proportion to its "
+            "posterior among the states at or above the threshold"
+        )
+    else:
+        drawn = "every site drawn independently from its own posterior"
+    if axes.fill:
         variants.append(
-            f"{axes.samples} sequence(s) drawn per ancestor from the per-site posteriors"
+            f"draws from the per-site posteriors ({drawn}) filling each ancestor's equal "
+            f"share of the {m.design.budget} wells, repeats excluded"
+        )
+    elif axes.samples:
+        variants.append(
+            f"{axes.samples} sequence(s) drawn per ancestor from the per-site posteriors ({drawn})"
         )
     if axes.max_substitutions:
         variants.append(

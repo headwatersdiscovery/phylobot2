@@ -1,12 +1,12 @@
+{# Step 2's menus for the chosen job (_model_menus.html, phylobot.model_menus). #}
 {% if chosen_job %}
-  {% if combination_choices %}
-    <p><label for="esr-combination">Combination</label>
-      <select name="combination" id="esr-combination">
-        {% for choice in combination_choices %}
-          <option value="{{ choice.key }}"{% if choice.key == combination %} selected{% endif %}>{{ choice.text }}</option>
-        {% endfor %}
-      </select></p>
-  {% else %}
+  {% if combination_choices %}{% with m=menus %}
+    {% url 'esr_combination_options' as options_url %}
+    {% include "phylobot/_model_menus.html" with aligner_id="esr-aligner" model_id="esr-combination" job_input="#esr-job" options_target="#esr-combinations" %}
+    {# esr.html shows the note only while the best model is chosen. #}
+    {% if m.best %}<p class="hint esr-best-note" data-best-note="best"{% if m.combination != m.best %} hidden{% endif %}>★ The best-fitting model for this alignment{% if not m.best_overall %} among those ESR can run: the alignment's best by BIC is a model ESR does not handle yet{% endif %}.</p>
+    {% else %}<p class="hint esr-best-note">This job has no model fits to rank by, so the models are in the job's order.</p>{% endif %}
+  {% endwith %}{% else %}
     <p class="hint">That job has no combination ESR can run on: it needs a protein
       combination with its tree (codon models, and models other than +F, +I, +G and +R,
       are not handled yet).</p>

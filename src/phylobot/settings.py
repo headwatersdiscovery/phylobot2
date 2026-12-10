@@ -190,6 +190,12 @@ PHYLOBOT_SEARCH_TIME_LIMIT = timedelta(hours=2)
 
 # Hard ceiling on any request body, above every per-user upload limit.
 DATA_UPLOAD_MAX_MEMORY_SIZE = 50_000_000
+# Django's default of 1,000 fields is far too few for New Job: its model grids post a
+# box each (370 on a fresh page), and its species table four fields per sequence (an
+# 861-hit homolog set posted 3,818), so Submit, Save draft and the work estimate all
+# failed. Five fields per sequence at the highest per-job limit (100,000 in Settings);
+# the size ceiling above still bounds every request.
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 500_000
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5_000_000
 
 AUTH_PASSWORD_VALIDATORS = [

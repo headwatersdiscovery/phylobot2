@@ -2,7 +2,7 @@
 {# finished the likelihood-ratio test, the two models' estimates and the BEB sites. #}
 {% with of=branch_site_of %}
 <section class="results branch-site-result">
-  <h2>Branch-Site Test of Positive Selection</h2>
+  <h2>Branch-Site Test of Positive Selection <button type="button" class="help-dot" popovertarget="help-branch-site-kind" aria-label="About this test and the site models">?</button><span class="help-popover" popover id="help-branch-site-kind"><strong>Branch-Site Test and Site Models</strong><span><span>This is codeml's branch-site test (Zhang, Nielsen &amp; Yang 2005): Model A (<code>model = 2, NSsites = 2</code>) against the same model with the foreground's ω₂ fixed at 1. It asks: <i>are some codons under positive selection on the foreground branches?</i></span><span>The site models on a job's page (M0 to M8) ask something else: <i>are some codons under positive selection anywhere in the tree?</i> They give each codon one dN/dS on every branch.</span><span>Model A is M1a (classes 0 and 1) with classes 2a and 2b added, where the foreground's dN/dS is ω₂. So M1a vs M2a is its site-model counterpart. Model A against M1a is not a test of positive selection: Model A can fit better because the foreground's dN/dS is merely relaxed.</span></span></span></h2>
   <p>Foreground: {{ branch_site_foreground }}{% if of.branches %} ({{ of.branches }} branch{{ of.branches|pluralize:"es" }}){% endif %},
     on the tree of {{ of.label }}
     {% if branch_site_parent %}in <a href="{% url 'job_detail' branch_site_parent.id %}">{{ branch_site_parent.name|default:"the job it came from" }}</a>
@@ -29,6 +29,21 @@
   <p class="hint">Site classes: 0, dN/dS = ω₀ &lt; 1 on every branch; 1, dN/dS = 1 everywhere; 2a and 2b,
     ω₂ on the foreground (ω₀ or 1 on the background). Model A started from ω₂ = 1.5 and 4; the best start is kept
     (both are in branch_site/models.tsv).</p>
+  {% with b=branch_site_beside %}{% if b %}
+  {% if b.same %}<h3>Beside the Site Models</h3>
+  <p class="hint">codeml's site models in {{ branch_site_parent.name|default:"the job it came from" }} ran on this
+    same codon alignment and branching order ({{ b.label }}), with the same codon frequencies, so their
+    log-likelihoods and AIC compare with this test's. Lower AIC: the better fit for its parameters.</p>
+  <table class="results branch-site-beside">
+    <thead><tr><th>Model</th><th>lnL</th><th>Parameters</th><th>AIC</th><th>dN/dS estimates</th></tr></thead>
+    <tbody>{% for m in b.models %}<tr{% if m.this %} class="this"{% endif %}><td>{% if m.this %}<strong>{{ m.model }}</strong>{% else %}{{ m.model }}{% endif %}</td><td>{{ m.lnl|floatformat:2 }}</td><td>{{ m.k }}</td><td>{{ m.aic|floatformat:1 }}</td><td>{{ m.estimates }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% if b.tests %}<p class="hint">Site tests on the same tree: {% for t in b.tests %}{{ t.test }}, 2ΔlnL = {{ t.statistic|floatformat:1 }}, p = {{ t.p }}{% if t.significant %} (positive selection at sites supported){% endif %}{% if not forloop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+  {% else %}<p class="hint">codeml's site models in {{ branch_site_parent.name|default:"the job it came from" }} ran on
+    another tree ({% for label, url in b.trees %}<a href="{{ url }}">{{ label }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}), whose
+    branching order differs from this test's, so their log-likelihoods do not compare with these. To set a
+    branch-site test beside them, run it on that tree.</p>{% endif %}
+  {% endif %}{% endwith %}
   <h3>Sites</h3>
   <p>For every codon column, Model A gives the posterior probability (Bayes empirical Bayes) that it
     belongs to a class under positive selection on the foreground (2a or 2b).

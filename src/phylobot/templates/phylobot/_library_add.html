@@ -8,7 +8,9 @@
   {% for n in add_nodes %}<input type="hidden" name="node" value="{{ n }}" form="{{ add_form }}">{% endfor %}
   <input type="hidden" name="next" value="{{ canonical_url }}" form="{{ add_form }}">
   {% if library_choices %}<button type="submit" form="{{ add_form }}">{{ add_label }}</button>
-  <select name="library" form="{{ add_form }}" aria-label="Library to add to">{% for lib in library_choices %}
+  {# Its change must not reach the viewer's form around it: hx-trigger="change" would #}
+  {# reload the viewer, putting the menu back on its first library before Add is clicked. #}
+  <select name="library" form="{{ add_form }}" aria-label="Library to add to" onchange="event.stopPropagation()">{% for lib in library_choices %}
     <option value="{{ lib.id }}"{% if forloop.first %} selected{% endif %}>{{ lib.name }}</option>{% endfor %}
     <option value="new">a new library</option>
   </select>

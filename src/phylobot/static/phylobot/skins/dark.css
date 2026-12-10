@@ -21,6 +21,7 @@
   --accent: #74a6f0;
   --sim: #c39be6;
   --recon: #6fd0cf;
+  --pick: #4fd18b;          /* ancestors selected on the tree (tree_select.js) */
   --cmp-yes: #5fcf8a; --cmp-partial: #e0a84a; --cmp-yes-bg: rgba(95, 207, 138, .14);
   --sim-soft: rgba(195, 155, 230, .12);
   --imported: #e3b260; --imported-soft: rgba(227, 178, 96, .12);
@@ -114,6 +115,8 @@
   & svg [fill="#eda100"] { fill: #c98500; }  & svg [stroke="#eda100"] { stroke: #c98500; }
   & svg [fill="#e87ba4"] { fill: #d55181; }  & svg [stroke="#e87ba4"] { stroke: #d55181; }
   & svg [fill="#7d3c98"] { fill: #9654bd; }  & svg [stroke="#7d3c98"] { stroke: #9654bd; }
+  & svg [fill="#00897b"] { fill: #1fa896; }  & svg [stroke="#00897b"] { stroke: #1fa896; }
+  & svg [fill="#9a1c2e"] { fill: #d4495d; }  & svg [stroke="#9a1c2e"] { stroke: #d4495d; }
   /* Plot line styles (ancestors.LINE_STYLES): the dark and near-black lines. */
   & svg [stroke="#1f4e8c"] { stroke: #7eaaea; }
   & svg [stroke="#0072b2"] { stroke: #56b4e9; }
@@ -124,6 +127,10 @@
   & svg [stroke="#8e44ad"] { stroke: #c792ea; stroke-opacity: 0.65; }  /* branch-site foreground */
   & svg [stroke="#c0392b"] { stroke: #ff7b72; }  /* reconciliation: duplication */
   & svg [stroke="#b0b0b0"] { stroke: #6b7380; }
+
+  /* The pinned task list's status glyphs: lighter inks for the dark ground. */
+  & .stage-tasks { --task-done: #7eaaea; --task-running: #e0a33a; --task-failed: #ff7b72;
+    --task-waiting: #6b7380; }
 
   /* Steps graph, "simple" scheme: dark boxes. The other schemes were drawn for a light
      ground, so they get a light panel of their own (light tokens, locally). */

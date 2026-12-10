@@ -1,10 +1,11 @@
 {% extends "phylobot/base.html" %}
 {% block title %}Ancestors · {{ job.name|default:"Job" }} · PhyloBot{% endblock %}
 {% block content %}
-{% load static %}<script src="{% static 'phylobot/ancestors.js' %}" defer></script><script src="{% static 'phylobot/property_help.js' %}" defer></script><script src="{% static 'phylobot/property_measure.js' %}" defer></script><script src="{% static 'phylobot/plots.js' %}" defer></script><script src="{% static 'phylobot/alignment.js' %}" defer></script>
+{% load static %}<script src="{% static 'phylobot/ancestors.js' %}" defer></script><script src="{% static 'phylobot/property_help.js' %}" defer></script><script src="{% static 'phylobot/property_measure.js' %}" defer></script><script src="{% static 'phylobot/plots.js' %}" defer></script><script src="{% static 'phylobot/alignment.js' %}" defer></script><script src="{% static 'phylobot/viewer_busy.js' %}" defer></script>
 <p class="hint"><a href="{% url 'job_detail' job.id %}">← {{ job.name|default:"Job" }}</a></p>
 <h1>Ancestor Viewer</h1>
-{% include "phylobot/_ancestor_viewer.html" %}
+{% include "phylobot/_viewer_busy.html" with busy_form="viewer" busy_loading="Loading the ancestor…" busy_updating="Updating the ancestor…" %}
+{% if loading_url %}{% include "phylobot/_viewer_first_load.html" %}{% else %}{% include "phylobot/_ancestor_viewer.html" %}{% endif %}
 {# "Add to library" (_library_add.html): the viewer is a GET form, so this POST form #}
 {# lives outside it and survives the viewer's HTMX swaps. #}
 <form id="library-add-node" method="post" action="{% url 'library_add' job.id %}">{% csrf_token %}</form>

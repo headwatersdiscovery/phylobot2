@@ -1,0 +1,36 @@
+SUBSTITUTION PROCESS
+--------------------
+
+Model of substitution: LG+F+R4
+
+State frequencies: (empirical counts from alignment)
+
+  pi(A) = 0.0575
+  pi(R) = 0.0444
+  pi(N) = 0.0640
+  pi(D) = 0.0584
+  pi(C) = 0.0120
+  pi(Q) = 0.0407
+  pi(E) = 0.0593
+  pi(G) = 0.0460
+  pi(H) = 0.0374
+  pi(I) = 0.0617
+  pi(L) = 0.0911
+  pi(K) = 0.0570
+  pi(M) = 0.0253
+  pi(F) = 0.0386
+  pi(P) = 0.0591
+  pi(S) = 0.0937
+  pi(T) = 0.0512
+  pi(W) = 0.0113
+  pi(Y) = 0.0367
+  pi(V) = 0.0549
+
+Model of rate heterogeneity: FreeRate with 4 categories
+Site proportion and rates:  (0.2329,0.0728) (0.3281,0.4365) (0.3498,0.9364) (0.0892,5.7453)
+
+ Category  Relative_rate  Proportion
+  1         0.0728         0.2329
+  2         0.4365         0.3281
+  3         0.9364         0.3498
+  4         5.7453         0.0892

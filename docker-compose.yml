@@ -11,7 +11,7 @@ services:
     env_file: .env
     command: >
       sh -c "python manage.py migrate --noinput &&
-             gunicorn phylobot.wsgi:application --bind 0.0.0.0:8000 --workers 2 --reload"
+             gunicorn phylobot.wsgi:application --bind 0.0.0.0:8000 --workers 2 --worker-class gthread --threads 4 --reload"
     ports:
       - "127.0.0.1:8000:8000"   # this machine only; see PHYLOBOT_MODE
     volumes:

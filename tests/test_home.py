@@ -23,14 +23,16 @@ def test_home_is_for_someone_who_has_phylobot_running(client: Client) -> None:
     assert response.status_code == 200
     page = response.content.decode()
     assert '<h1>PhyloBot <span class="two">2</span></h1>' in page
-    assert "phylobot/phylobot-logo_new.png" in page and "Every protein has a past." in page
+    assert "phylobot/phylobot-logo_new.png" in page
+    assert "Every protein has a past." not in page  # the public website's tagline only
     # Ways in, not installation: that is phylobot.com's subject (website/).
     assert '<a class="button" href="/jobs/new/">Start a New Job</a>' in page
     for url in ("/homologs/", "/alignments/", "/simulations/", "/about/#reference"):
         assert f'href="{url}"' in page, url
-    for gone in ("git clone", "make up", "curl -L", "Quick Start"):
+    for gone in ("git clone", "make up", "curl -L"):
         assert gone not in page, gone
     assert "htmx-2.0.11.min.js" in page
+    assert "<h2>Quick Start</h2>" in page and page.count('class="start-icon"') == 4
     # Nothing to list yet: the tagline stays, and the list says where the examples are.
     assert 'class="intro"' in page and "No jobs yet." in page
     assert "hx-trigger" not in page.split('id="home-work"')[1].split(">")[0]
@@ -255,6 +257,46 @@ def test_backdrop_speed_and_density_are_per_browser_dials(client: Client) -> Non
     client.cookies["phylobot_backdrop_speed"] = "99"
     client.cookies["phylobot_backdrop_density"] = '"><script>'
     assert 'data-backdrop-speed="1" data-backdrop-density="1"' in client.get("/").content.decode()
+
+
+@pytest.mark.django_db
+def test_imported_marks_can_be_hidden_per_browser(client: Client) -> None:
+    # Settings -> Display -> Advanced: a cookie that CSS reads through <html>, so the
+    # badge and banner vanish in this browser only.
+    assert 'data-imported-marks="show"' in client.get("/").content.decode()
+    client.cookies["phylobot_imported_marks"] = "hide"
+    assert 'data-imported-marks="hide"' in client.get("/").content.decode()
+    settings_page = client.get("/settings/").content.decode()
+    assert 'data-cookie="phylobot_imported_marks"' in settings_page
+    assert '<option value="hide" selected>' in settings_page
+    client.cookies["phylobot_imported_marks"] = '"><script>'
+    assert 'data-imported-marks="show"' in client.get("/").content.decode()
+
+
+@pytest.mark.django_db
+def test_deleted_jobs_can_be_hidden_per_browser(client: Client) -> None:
+    # Settings -> Display -> Advanced, unticked by default: a cookie the server reads, so
+    # My Jobs leaves the Deleted Jobs table out in this browser only. The rows stay.
+    owner = local_user(client)
+    Job.objects.create(owner=owner, name="Kept", status="succeeded")
+    Job.objects.create(owner=owner, name="Gone", status="succeeded", deleted_at=timezone.now())
+    listing = client.get("/jobs/").content.decode()
+    assert '<section class="deleted">' in listing and "Gone" in listing
+    settings_page = client.get("/settings/").content.decode()
+    assert 'data-cookie="phylobot_deleted_jobs"' in settings_page
+    assert 'data-on="hide" data-off="show">' in settings_page  # not checked
+    assert 'You have run<span class="digits">000002</span>' in client.get("/").content.decode()
+
+    client.cookies["phylobot_deleted_jobs"] = "hide"
+    listing = client.get("/jobs/").content.decode()
+    assert '<section class="deleted">' not in listing and "Gone" not in listing
+    assert "Kept" in listing
+    assert 'data-off="show" checked>' in client.get("/settings/").content.decode()
+    assert 'You have run<span class="digits">000001</span>' in client.get("/").content.decode()
+    assert Job.objects.filter(name="Gone").exists()
+
+    client.cookies["phylobot_deleted_jobs"] = "nonsense"
+    assert '<section class="deleted">' in client.get("/jobs/").content.decode()
 
 
 @pytest.mark.django_db

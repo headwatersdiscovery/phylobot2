@@ -18,7 +18,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
-from phylobot import catalog
+from phylobot import catalog, selection
 
 DELTA_CAP = 10.0
 MODELFINDER_SHOWN = 15  # rows shown before "show all"
@@ -591,15 +591,65 @@ def au_cell(row: dict[str, str] | None, href: Any) -> Cell:
 
 
 @dataclass
+class CodemlModel:
+    """One site model's row, with how to read it (`selection.model_reading`)."""
+
+    model: str
+    estimates: str
+    lnl: float
+    parameters: int
+    aic: float
+    links: list[tuple[str, str]]
+    reading: Any  # selection.Reading
+    best: bool = False  # the lowest AIC on this tree
+
+
+@dataclass
+class CodemlTest:
+    result: Any  # selection.TestResult
+    line: str
+    reading: Any  # selection.Reading
+
+
+@dataclass
+class CodemlSites:
+    """The sites one model places under positive selection (BEB > 0.95)."""
+
+    model: str
+    sites: list[str]  # "4H": alignment column and the first sequence's residue
+    line: str
+    reading: Any  # selection.Reading
+
+
+@dataclass
 class CodemlResult:
     """PAML codeml on one codon combination: a row per site model, the tests for
-    positive selection, and the sites BEB places under it."""
+    positive selection, and the sites BEB places under it, each with how to read it."""
 
     combination: str  # key
     label: str  # tree source x model, as in the codon table
-    table: Table
-    tests: list[str]  # one sentence each
-    sites: list[str]  # one sentence per model with BEB sites
+    table: Table  # its title and subtitle
+    models: list[CodemlModel]
+    tests: list[CodemlTest]
+    sites: list[CodemlSites]
+    tree_url: str = ""  # the tree viewer on this combination's tree, at its branch-site test
+    branch_site: list[Any] = field(default_factory=list)  # branch_site_views.TestLine
+
+
+# The tests that bear on each model's sites.
+SITE_TESTS = {"M2a": ("M1a vs M2a",), "M8": ("M7 vs M8", "M8a vs M8")}
+
+
+def codeml_tests(selection_tsv: str) -> list[Any]:
+    """selection.tsv as `selection.TestResult`s (files before M8a: 2 df, no mixture)."""
+    out = []
+    for row in read_tsv(selection_tsv):
+        mixture = row.get("p_mixture") or ""
+        out.append(selection.TestResult(
+            row["test"], float(row["statistic"]), int(row.get("df") or 2),
+            float(row["p_value"]), float(mixture) if mixture else None,
+        ))  # fmt: skip
+    return out
 
 
 def codeml_result(
@@ -614,7 +664,7 @@ def codeml_result(
     """The codeml section for one combination, from its codeml/ files."""
     available = available or set()
     key = combo["key"]
-    rows = []
+    models = []
     for row in read_tsv(codeml_tsv):
         model = row["model"]
         lnl, k = float(row["log_likelihood"]), int(row["free_parameters"])
@@ -626,23 +676,30 @@ def codeml_result(
         links.append(("site probabilities", href(f"{folder}/ancestors_pp.tsv")))
         if f"{folder}/branches.tsv" in available:  # free ratios: dN/dS per branch
             links.append(("per branch", href(f"{folder}/branches.tsv")))
-        rows.append([
-            Cell(model, label=True), Cell(row["estimates"], label=True),
-            Cell(f"{lnl:.1f}"), Cell(str(k)), Cell(f"{2 * k - 2 * lnl:.1f}"),
-            Cell("", label=True, links=links),
-        ])  # fmt: skip
-    tests = []
-    for row in read_tsv(selection_tsv):
-        p = float(row["p_value"])
-        verdict = "positive selection supported" if p < 0.05 else "not significant"
-        tests.append(
-            f"{row['test']}: 2ΔlnL = {float(row['statistic']):.1f}, p = {p:.2g} "
-            f"(χ², 2 df): {verdict} at 5%."
-        )
-    sites: dict[str, list[str]] = {}
+        models.append(CodemlModel(model, row["estimates"], lnl, k, 2 * k - 2 * lnl, links, None))
+    if models:
+        best = min(models, key=lambda m: m.aic)
+        best.best = True
+    for m in models:
+        m.reading = selection.model_reading(m.model, m.estimates, m.best)
+    results = codeml_tests(selection_tsv)
+    by_name = {t.name: t for t in results}
+    tests = [CodemlTest(t, selection.test_line(t), selection.test_reading(t, by_name))
+             for t in results]  # fmt: skip
+    found: dict[str, list[str]] = {}
     for row in read_tsv(beb_tsv):
-        if float(row["p_positive"]) > 0.95:
-            sites.setdefault(row["model"], []).append(f"{row['site']}{row['residue']}")
+        if float(row["p_positive"]) > selection.SITE_P:
+            found.setdefault(row["model"], []).append(f"{row['site']}{row['residue']}")
+    sites = []
+    for model, listed in found.items():
+        tested = [by_name[name] for name in SITE_TESTS.get(model, ()) if name in by_name]
+        sites.append(CodemlSites(
+            model, listed,
+            f"{model}: {len(listed)} site{'s' * (len(listed) > 1)} with P(dN/dS > 1) > "
+            f"{selection.SITE_P} (Bayes empirical Bayes): {', '.join(listed)} (numbered by "
+            "alignment column; residues of the first sequence).",
+            selection.sites_reading(model, len(listed), tested),
+        ))  # fmt: skip
     label = " · ".join(
         part for part in (combo.get("tree_label", combo["tree"]), combo.get("model_label"))
         if part
@@ -655,16 +712,13 @@ def codeml_result(
             subtitle=(
                 "Site models (and the free-ratio branch model, if chosen) on this "
                 "combination's tree; log-likelihoods and AIC compare the models with each "
-                "other (same alignment and tree)."
+                'other (same alignment and tree). Each "?" says how to read the result '
+                "beside it."
             ),
             columns=["Model", "dN/dS estimates", "log L", "params", "AIC", "Ancestors"],
-            rows=rows,
+            rows=[],
         ),
+        models=models,
         tests=tests,
-        sites=[
-            f"{model}: {len(found)} site{'s' * (len(found) > 1)} with P(dN/dS > 1) > 0.95 "
-            f"(Bayes empirical Bayes): {', '.join(found)} (numbered by alignment column; "
-            "residues of the first sequence)."
-            for model, found in sites.items()
-        ],
+        sites=sites,
     )

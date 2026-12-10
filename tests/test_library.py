@@ -615,3 +615,153 @@ def test_strategy_choices_never_hide_the_strategy_in_use() -> None:
         assert key in {s.key for s in (*shown, *hidden)}
     # Every strategy is still selectable: Advanced is editorial, not a capability.
     assert {s.key for s in (*plain, *advanced)} == set(library.STRATEGIES)
+
+
+# --- Filling the wells with draws, and draws that change exactly k sites -------------
+
+# Five uncertain sites (an alternative at or above 0.2) and one certain one.
+FIVE = (
+    {"M": 0.95, "L": 0.05},
+    {"K": 0.6, "R": 0.4},
+    {"K": 0.7, "Q": 0.3},
+    {"A": 0.5, "S": 0.3, "T": 0.2},
+    {"D": 0.55, "E": 0.45},
+    {"G": 0.75, "N": 0.25},
+)
+
+
+def changed(sequence: str, template: str) -> list[int]:
+    return [i for i, (a, b) in enumerate(zip(sequence, template, strict=True)) if a != b]
+
+
+def test_shares_split_the_wells_evenly_and_the_rest_to_the_least_certain() -> None:
+    sure = target("MK", {"M": 1.0}, {"K": 1.0}, node="Node1")
+    unsure = target("MKKADG", *FIVE, node="Node2")
+    axes = library.Axes(fill=True)
+    assert library.shares([sure, unsure, sure], axes, 60) == [20, 20, 20]
+    assert library.shares([sure, unsure, sure], axes, 61) == [20, 21, 20]
+    assert library.shares([sure, unsure], axes, 62) == [31, 31]
+    assert library.shares([], axes, 60) == []
+
+
+def test_fill_draws_what_is_left_of_each_share_after_its_controls() -> None:
+    sure = target("MK", {"M": 1.0}, {"K": 1.0}, node="Node1")
+    unsure = target("MKKADG", *FIVE, node="Node2")
+    fill = library.Axes(fill=True, draw_sites=1)
+    # The sure ancestor's AltAll is its ML sequence: it takes no well of its own.
+    assert library.draw_counts([sure, unsure], fill, 20) == [9, 8]
+    # Without `fill`, or without a budget, every target gets `samples`.
+    assert library.draw_counts([sure, unsure], library.Axes(samples=3), 20) == [3, 3]
+    assert library.draw_counts([sure, unsure], dataclasses.replace(fill, samples=4)) == [4, 4]
+    # Single-site alternates are counted before the draws.
+    singles = dataclasses.replace(fill, max_substitutions=1)
+    assert library.draw_counts([unsure], singles, 10) == [10 - 2 - 5]
+
+
+def test_fill_makes_distinct_draws_up_to_each_share() -> None:
+    one = target("MKKADG", *FIVE, node="Node2")
+    other = target("MKKADE", *FIVE[:5], {"E": 0.6, "D": 0.4}, combination=2, node="Node3")
+    axes = library.Axes(fill=True, draw_sites=2)
+    made = library.generate([one, other], axes, seed=3, budget=24)
+    assert library.count_candidates([one, other], axes, 24) == len(made)
+    for node in ("Node2", "Node3"):
+        mine = [c for c in made if c.source.node == node]
+        assert len(mine) == 12 and [c.kind for c in mine[:2]] == ["ml", "altall"]
+    assert len({c.unaligned for c in made}) == 24  # no draw repeats anything
+    picked = library.select(library.reduce(made), budget=24, strategy="per_node")
+    assert len(picked.members) == 24
+
+
+def test_fill_counts_a_protein_two_ancestors_share_as_one_well() -> None:
+    """The same ancestor from two alignments has one ML protein: it is one well, held by
+    the first; the second draws one more, so the plate is still full."""
+    first = target("MKKADG", *FIVE, combination=1, node="Node2")
+    second = target("MKKADG", *FIVE, combination=2, node="Node9")
+    # Any number of sites: two identical ancestors share one pool of proteins, and two
+    # sites at a time it holds only 14 (as `test_fill_stops...` shows, the plate would
+    # then be left short, correctly).
+    made = library.generate([first, second], library.Axes(fill=True), seed=3, budget=24)
+    assert len({c.unaligned for c in made}) == 24
+    picked = library.select(library.reduce(made), budget=24, strategy="per_node")
+    assert len(picked.members) == 24
+    held = [m.source.node for m in picked.members]
+    assert held.count("Node2") == 12 and held.count("Node9") == 12
+
+
+def test_fill_stops_when_an_ancestor_has_no_more_distinct_draws() -> None:
+    """One uncertain site with one alternative: one single-site draw exists, however many
+    wells are left. The rest stay empty rather than holding repeats."""
+    few = target("MK", {"M": 1.0}, {"K": 0.6, "R": 0.4})
+    made = library.generate([few], library.Axes(fill=True, draw_sites=1), seed=1, budget=10)
+    assert [c.sequence for c in made if c.kind == "sample"] == []  # MR is already AltAll
+    assert [c.sequence for c in made] == ["MK", "MR"]
+
+
+def test_exact_draws_change_exactly_k_uncertain_sites_to_plausible_states() -> None:
+    one = target("MKKADG", *FIVE)
+    plausible = {1: "R", 2: "Q", 3: "ST", 4: "E", 5: "N"}
+    rng = __import__("random").Random(5)
+    for k in (1, 2, 3, 5):
+        exact = library.ExactDraws(one, 0.2, k)
+        for _ in range(200):
+            drawn = exact.draw(rng)
+            sites = changed(drawn, one.template)
+            assert len(sites) == k and 0 not in sites  # never the certain site
+            assert all(drawn[i] in plausible[i] for i in sites)
+    # Asking for more sites than are uncertain changes every one of them.
+    assert len(changed(library.ExactDraws(one, 0.2, 9).draw(rng), one.template)) == 5
+
+
+def test_exact_draws_choose_sites_and_states_by_their_posteriors() -> None:
+    """k = 1: a site is chosen in proportion to its odds of leaving the ML state (here
+    0.4/0.6 against 0.25/0.75, so 2/3 to 1/3); with two alternatives, each in
+    proportion to its pp (0.3 against 0.2)."""
+    import random
+
+    rng = random.Random(2)
+    two = target("KG", {"K": 0.6, "R": 0.4}, {"G": 0.75, "N": 0.25})
+    exact = library.ExactDraws(two, 0.2, 1)
+    first = sum(exact.draw(rng)[0] == "R" for _ in range(20000)) / 20000
+    assert abs(first - 2 / 3) < 0.02
+    states = library.ExactDraws(target("A", {"A": 0.5, "S": 0.3, "T": 0.2}), 0.2, 1)
+    s_share = sum(states.draw(rng) == "S" for _ in range(20000)) / 20000
+    assert abs(s_share - 0.6) < 0.02
+    # k = 2 of three sites: a pair is as likely as the product of its odds.
+    three = target("KGD", {"K": 0.5, "R": 0.5}, {"G": 0.8, "N": 0.2}, {"D": 0.8, "E": 0.2})
+    pairs = library.ExactDraws(three, 0.2, 2)
+    odds = {0: 1.0, 1: 0.25, 2: 0.25}
+    counts: dict[tuple[int, ...], int] = {}
+    for _ in range(20000):
+        key = tuple(changed(pairs.draw(rng), "KGD"))
+        counts[key] = counts.get(key, 0) + 1
+    total = sum(odds[a] * odds[b] for a, b in ((0, 1), (0, 2), (1, 2)))
+    for (a, b), n in counts.items():
+        assert abs(n / 20000 - odds[a] * odds[b] / total) < 0.02
+
+
+def test_fixed_draws_of_any_sites_are_the_draws_they_always_were() -> None:
+    """A library saved before these options reproduces its members: `draw_sites` 0 and no
+    `fill` take the same stream, one `posterior_sample` per draw."""
+    import random
+
+    one = target("MKKADG", *FIVE)
+    made = library.generate([one], library.Axes(samples=6), seed=9)
+    rng = random.Random(f"9:{one.source.combination}:{one.source.node}:{one.source.gap}")
+    expected = [library.posterior_sample(one, rng) for _ in range(6)]
+    assert [c.sequence for c in made if c.kind == "sample"] == expected
+
+
+def test_fill_and_draw_sites_round_trip_and_default_sensibly() -> None:
+    # A library never saved fills; one saved before `fill` existed keeps fixed draws.
+    assert library.design_from(library.new_spec(seed=1)).axes.fill
+    old: dict[str, object] = {
+        "axes": {"samples": 10, "threshold": 0.2, "alt_all": True, "max_substitutions": 0}
+    }
+    assert not library.design_from(old).axes.fill
+    assert library.design_from(old).axes.draw_sites == 0
+    design = library.Design(
+        axes=library.Axes(fill=True, draw_sites=3), budget=60, strategy="per_node"
+    )
+    assert library.design_from(library.with_design({}, design)) == design
+    nonsense: dict[str, object] = {"axes": {"draw_sites": 999}}
+    assert library.design_from(nonsense).axes.draw_sites == library.MAX_DRAW_SITES

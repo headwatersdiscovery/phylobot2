@@ -37,6 +37,7 @@
   const GAP = "-";
   const AMINO = "ARNDCQEGHILKMFPSTWYV";
   const RULER = 18, TRACK = 44, TRACK_GAP = 6;
+  const LEGEND_LINES = 3; // series named under a track's label; the rest in the hover
   const MIN_CELL = 0.05, MAX_CELL = 20; // the zoom slider's ends (library_glyphs too)
   const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
   const SERIES = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000"];
@@ -186,6 +187,7 @@
     };
     let highlighted = -1;
     let boxed = [], hovered = -1; // columns boxed by the page; the column last reported
+    let focus = null, focusRows = null; // a track series pointed at, and the sequences it concerns
     const tints = new Map();
     function tint(pct) {
       if (tints.has(pct)) return tints.get(pct);
@@ -559,8 +561,21 @@
           ctx.fillStyle = colours.line;
           ctx.fillRect(namesW, yv(0), w - namesW, 1);
         }
+        (track.guides || []).forEach((g) => { // reference lines: 0.95, dN/dS = 1
+          if (g <= lo || g >= hi) return;
+          ctx.save();
+          ctx.strokeStyle = colours.muted;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(namesW, Math.round(yv(g)) + 0.5);
+          ctx.lineTo(w, Math.round(yv(g)) + 0.5);
+          ctx.stroke();
+          ctx.restore();
+        });
         if (track.series.length === 1) {
           ctx.fillStyle = SERIES[0];
+          ctx.globalAlpha = track.series[0].dashed ? 0.45 : 1;
           const base = yv(Math.max(lo, Math.min(hi, 0)));
           const values = track.series[0].values;
           for (let c = c0; c < c1; c++) {
@@ -569,10 +584,13 @@
             const yy = yv(Math.max(lo, Math.min(hi, v)));
             ctx.fillRect(x(c) + (cw > 3 ? 0.5 : 0), Math.min(yy, base), Math.max(1, cw - (cw > 3 ? 1 : 0)), Math.max(1, Math.abs(base - yy)));
           }
+          ctx.globalAlpha = 1;
         } else {
           track.series.forEach((series, k) => {
             ctx.strokeStyle = SERIES[k % SERIES.length];
-            ctx.lineWidth = 1.5;
+            ctx.lineWidth = focus && focus.t === t && focus.k === k ? 2.5 : 1.5;
+            ctx.globalAlpha = series.dashed ? 0.55 : 1;
+            ctx.setLineDash(series.dashed ? [5, 3] : []);
             ctx.beginPath();
             let open = false;
             for (let c = Math.max(0, c0 - 1); c < Math.min(width, c1 + 1); c++) {
@@ -583,6 +601,8 @@
               open = true;
             }
             ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.globalAlpha = 1;
           });
         }
         if (track.text && cell >= 9) {
@@ -618,6 +638,10 @@
           ctx.fillStyle = italic || dim[r] || blank[r] ? colours.muted : colours.fg;
           ctx.font = `${italic ? "italic " : ""}${r === highlighted ? "bold " : ""}${Math.min(12, rh - 3)}px system-ui, sans-serif`;
           ctx.fillText(fit(data.names[r], namesW - 14), 6, y(r) + rh / 2);
+          if (focusRows && focusRows.has(data.names[r])) { // a test's foreground, pointed at
+            ctx.fillStyle = SERIES[focus.k % SERIES.length];
+            ctx.fillRect(0, y(r) + 1, 4, rh - 2);
+          }
         }
       }
       ctx.restore();
@@ -639,12 +663,19 @@
         ctx.textAlign = "right";
         ctx.fillText(fmt(hi), namesW - 6, top);
         ctx.fillText(fmt(lo), namesW - 6, top + TRACK - 11);
-        if (track.series.length > 1) {
+        if (track.series.length > 1 || (track.series.length === 1 && track.series[0].label !== track.label)) {
           ctx.textAlign = "left";
-          track.series.slice(0, 3).forEach((s, k) => {
+          const room = track.series.length > LEGEND_LINES ? LEGEND_LINES - 1 : LEGEND_LINES;
+          track.series.slice(0, room).forEach((s, k) => {
             ctx.fillStyle = SERIES[k % SERIES.length];
-            ctx.fillText(fit(`— ${s.label}`, namesW - 44), 10, top + 14 + k * 10);
+            ctx.font = `${focus && focus.t === t && focus.k === k ? "bold " : ""}11px system-ui, sans-serif`;
+            ctx.fillText(fit(`${s.dashed ? "- -" : "—"} ${s.label}`, namesW - 14), 10, top + 14 + k * 10);
           });
+          ctx.font = "11px system-ui, sans-serif";
+          if (track.series.length > room) {
+            ctx.fillStyle = colours.muted;
+            ctx.fillText(`+${track.series.length - room} more: point at the plot`, 10, top + 14 + room * 10);
+          }
         }
       });
       ctx.fillStyle = colours.line;
@@ -665,6 +696,19 @@
       const box = scroller.getBoundingClientRect();
       const px = event.clientX - box.left, py = event.clientY - box.top;
       if (px > scroller.clientWidth || py > scroller.clientHeight) return null;
+      if (px >= 0 && px < namesW && py >= RULER && py < tracksH) { // a track's label
+        const t = Math.floor((py - RULER) / (TRACK + TRACK_GAP));
+        const track = data.tracks[t];
+        if (!track || !track.series.length) return null;
+        const top = RULER + t * (TRACK + TRACK_GAP) + TRACK_GAP / 2;
+        let k = 0;
+        if (track.series.length > 1 || track.series[0].label !== track.label) {
+          k = Math.floor((py - top - 14) / 10);
+          const room = track.series.length > LEGEND_LINES ? LEGEND_LINES - 1 : LEGEND_LINES;
+          if (k < 0 || k >= Math.min(room, track.series.length)) return { legend: true, t, k: -1, px, py };
+        }
+        return { legend: true, t, k, px, py };
+      }
       if (px < namesW) { // the editor's names and their header
         if (!editable || px < 0 || py < 0) return null;
         if (py < RULER) return { header: true, px, py };
@@ -689,6 +733,14 @@
     }
     function describe(h) {
       if (h.header) return data.sort === "name" ? "Sorted A to Z: click for Z to A" : "Click to sort by name";
+      if (h.legend) {
+        const track = data.tracks[h.t];
+        if (h.k < 0) return `${track.label}\n${track.description || ""}`;
+        const s = track.series[h.k];
+        const rows = s.rows || [];
+        return [s.label, rows.length ? `Foreground: ${rows.length} sequence${rows.length > 1 ? "s" : ""}, marked beside their names` : "",
+          s.dashed ? "Its test is not significant: these are not evidence of selection" : ""].filter(Boolean).join("\n");
+      }
       if (h.name) {
         return `${data.names[h.r]}\nClick to select; Shift-click for a range, ${
           navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl"}-click to add`;
@@ -717,12 +769,13 @@
       } else if (h.track >= 0) {
         const track = data.tracks[h.track];
         lines.unshift(track.label);
-        track.series.forEach((s) => {
+        if (!track.textOnly) track.series.forEach((s) => {
           const v = s.values[h.c];
           const shown = v === null || v === undefined ? "—" : fmt(v);
           lines.push(track.series.length > 1 ? `${s.label}: ${shown}` : shown);
         });
-        if (track.text && track.text[h.c]) lines.push(`Consensus ${track.text[h.c]}`);
+        if (track.text && (track.text[h.c] || "").trim()) lines.push(`${track.textLabel || "Consensus"} ${track.text[h.c]}`);
+        else if (track.textOnly) lines.push("—");
       }
       return lines.join("\n");
     }
@@ -733,6 +786,12 @@
     };
     scroller.addEventListener("mousemove", (event) => {
       const h = hit(event);
+      const next = h && h.legend && h.k >= 0 && (data.tracks[h.t].series[h.k].rows || []).length ? { t: h.t, k: h.k } : null;
+      if ((next && (!focus || focus.t !== next.t || focus.k !== next.k)) || (!next && focus)) {
+        focus = next;
+        focusRows = next ? new Set(data.tracks[next.t].series[next.k].rows) : null;
+        redraw();
+      }
       report(h && h.c !== undefined ? h.c : -1);
       if (!h) { tip.hidden = true; scroller.style.cursor = ""; return; }
       tip.textContent = describe(h);
@@ -743,7 +802,11 @@
       scroller.style.cursor = h.header || h.name || data.ancestorViewer ? "pointer"
         : editable ? "cell" : "";
     });
-    scroller.addEventListener("mouseleave", () => { tip.hidden = true; report(-1); });
+    scroller.addEventListener("mouseleave", () => {
+      tip.hidden = true;
+      report(-1);
+      if (focus) { focus = null; focusRows = null; redraw(); }
+    });
     scroller.addEventListener("click", (event) => {
       const h = hit(event);
       if (h && data.rowEvents && h.r !== undefined) {

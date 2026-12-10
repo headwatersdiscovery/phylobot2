@@ -106,6 +106,26 @@ def test_add_from_the_tree_viewer_starts_a_library(
     ]
     assert f'<option value="{record.id}" selected>Library 1</option>' in menu
     assert '<option value="new">a new library</option>' in menu
+    # Choosing in the menu must not reach the viewer's form (hx-trigger="change"), which
+    # would reload the viewer and put the menu back on its first library.
+    select = page.split('<select name="library" form="library-add-node"', 1)[1].split(">", 1)[0]
+    assert 'onchange="event.stopPropagation()"' in select
+    # "a new library" makes one, beside the first.
+    add(client, job, "Node1", library="new")
+    first, second = Library.objects.order_by("created_at")
+    assert first.id == record.id and len(first.targets) == 1
+    assert second.name == "Library 2" and [t["node"] for t in second.targets] == ["Node1"]
+
+
+def test_combination_names_wrap_between_their_parts() -> None:
+    assert library_views.label_parts("Clustal Omega × IQ-TREE × LG+C20+F+G4") == [
+        ("Clustal Omega ×", True), ("IQ-TREE ×", True), ("LG+C20+F+G4", True),
+    ]  # fmt: skip
+    assert library_views.label_parts("MAFFT · IQ-TREE · LG") == [
+        ("MAFFT ·", True), ("IQ-TREE ·", True), ("LG", True),
+    ]  # fmt: skip
+    long = "a_very_long_uploaded_alignment_name.fasta ×"
+    assert library_views.label_parts(f"{long} IQ-TREE × LG")[0] == (long, False)
 
 
 @pytest.mark.django_db
@@ -306,6 +326,15 @@ def test_library_page_draws_each_ancestor(client: Client, fake_storage: FakeStor
     assert markup.count('class="site-map" role="list" data-src=') == 3
     at_low = client.get(url, {"altall": "0.1"}).content.decode()
     assert uncertain_counts(at_low) == ["1", "1", "1", "1", "0", "0"]
+    # The script recounts in place from each row's strongest alternatives (data-tops),
+    # which agree with the server's counts at either threshold.
+    tops = [
+        [int(t) for t in chunk.split('data-tops="', 1)[1].split('"', 1)[0].split()]
+        for chunk in page.split('<tbody id="target-')[1:]
+    ]
+    assert tops == [[10], [35], []]
+    assert [sum(t >= 20 for t in row) for row in tops] == [0, 1, 0]
+    assert [sum(t >= 10 for t in row) for row in tops] == [1, 1, 0]
 
 
 @pytest.mark.django_db
@@ -527,8 +556,12 @@ def test_library_page_designs_the_set_and_saves_it(
     record = Library.objects.get()
     page = client.get(f"/jobs/{job.id}/library/{record.id}/").content.decode()
     assert "Design the Set" in page
-    # Two targets, AltAll on and the default ten samples: 2 x (1 + 1 + 10) candidates.
-    assert "24 candidates" in page
+    # A new library fills its wells: 24 over two targets is 12 each, controls first.
+    assert 'name="draws" value="fill" data-draws-mode' in page
+    assert "12 wells per ancestor" in page
+    # A fixed ten draws, AltAll on: 2 x (1 + 1 + 10) candidates.
+    fixed = client.get(f"/jobs/{job.id}/library/{record.id}/?draws=fixed").content.decode()
+    assert "24 candidates" in fixed
     assert f'value="{library.DEFAULT_BUDGET}"' in page
     assert "distinct sequence" in page and 'class="design-coverage' in page
 
@@ -574,7 +607,7 @@ def test_library_design_follows_the_uncertainty_threshold(
     counts = {}
     for threshold in ("0.05", "0.2", "0.5"):
         page = client.get(
-            f"/jobs/{job.id}/library/{record.id}/?altall={threshold}&subs=1"
+            f"/jobs/{job.id}/library/{record.id}/?altall={threshold}&subs=1&draws=fixed"
         ).content.decode()
         found = re.search(r"(\d+) candidates?", page)
         assert found is not None
@@ -1101,3 +1134,138 @@ def test_copy_to_several_libraries_at_once(client: Client, fake_storage: FakeSto
     assert client.post(url, {"action": "move", "to": [str(first.id), str(second.id)],
                              "target": keys("Node1")}).status_code == 404  # fmt: skip
     assert client.post(url, {"action": "copy", "target": keys("Node1")}).status_code == 404
+
+
+@pytest.mark.django_db
+def test_named_ancestors_appear_by_name_on_the_page_and_in_exports(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    """A library shows and exports the user's ancestor names, as every viewer does; the
+    node stays beside the name, and an unnamed node is shown as before."""
+    job = finished_job(fake_storage)
+    fake_storage.map_ancestors(job)
+    named = client.post(
+        f"/jobs/{job.id}/ancestors/name/",
+        {"combination": KEY, "aligner": "mafft", "gaps": "original", "node": "Node2",
+         "ancestor_name": "AncAB"},
+    )  # fmt: skip
+    assert named.status_code == 302
+    add(client, job, "Node2", "Node3")
+    record = Library.objects.get()
+    page = client.get(
+        f"/jobs/{job.id}/library/{record.id}/", {"samples": "0", "budget": "4"}
+    ).content.decode()
+    assert '<strong>AncAB</strong></a>\n          <span class="hint">Node2 · <a' in page
+    assert "AncAB's sequence" in page and "<strong>Node3</strong></a>" in page
+    assert ">AncAB (Node2)</a>" in page  # the members table's From column
+    assert '"AncAB"' in page  # the viewers' row label
+
+    client.post(
+        f"/jobs/{job.id}/library/{record.id}/export/",
+        {"altall": "0.2", "budget": "4", "strategy": "per_node", "samples": "0",
+         "subs": "0", "alt_all": "1"},
+    )  # fmt: skip
+    base = f"/jobs/{job.id}/library/{record.id}/exports/1/"
+    manifest = client.get(base + library_export.MANIFEST).content.decode().splitlines()
+    rows = [dict(zip(library_export.MANIFEST_COLUMNS, line.split("\t"), strict=True))
+            for line in manifest[1:]]  # fmt: skip
+    # Node3's only sequence is Node2's ML protein, so deduplication leaves Node2's rows.
+    assert rows and {(r["node"], r["ancestor_name"]) for r in rows} == {("Node2", "AncAB")}
+    assert "AncAB (Node2) from" in client.get(base + library_export.METHODS).content.decode()
+    assert "of AncAB (Node2) · " in client.get(base + library_export.NAMES).content.decode()
+
+
+@pytest.mark.django_db
+def test_the_ancestor_viewer_offers_a_named_ancestor_by_name(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    job = finished_job(fake_storage)
+    fake_storage.map_ancestors(job)
+    query = {"combination": KEY, "aligner": "mafft", "gaps": "original", "node": "Node2"}
+    client.post(f"/jobs/{job.id}/ancestors/name/", query | {"ancestor_name": "AncAB"})
+    page = client.get(f"/jobs/{job.id}/ancestors/", query | {"full": "1"}).content.decode()
+    assert "Add AncAB to a new library</button>" in page
+
+
+@pytest.mark.django_db
+def test_viewers_of_each_alignment_scroll_together(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    """Laid out "each alignment separately", the ancestors' frames and the members' frames
+    each carry a column map onto their section's first frame (library.js scrolls them
+    together, as the path page's viewers are); a single frame carries none."""
+    job = two_aligner_job(fake_storage)
+    # MUSCLE's ancestors need posteriors too, or they make no members to draw.
+    fake_storage.objects[f"jobs/{job.id}/results/muscle/iqtree/LG/ancestors_posteriors.tsv"] = (
+        "node\tsite\tK\tM\tQ\n"  # Q, not MAFFT's R: proteins of its own to draw
+        + "".join(
+            f"{n}\t1\t0.0\t1.0\t0.0\n{n}\t2\t0.0\t1.0\t0.0\n{n}\t3\t0.6\t0.0\t0.4\n"
+            for n in ("Node1", "Node2", "Node3")
+        )
+    ).encode()
+    add(client, job, "Node2")
+    add(client, job, "Node2", combination="muscle/iqtree/LG")
+    url = f"/jobs/{job.id}/library/{Library.objects.get().id}/"
+    page = client.get(url).content.decode()
+    for first, second in (("0", "1"), ("m0", "m1")):
+        main, other = viewer_data(page, first), viewer_data(page, second)
+        assert main["locked"] and main["sync"] is None and main["hoverEvents"]
+        # MUSCLE's M-K beside MAFFT's MK: its gap column holds no residue to match.
+        assert other["locked"] and other["match"] == [0, -1, 1]
+        assert other["sync"] == [0, 0, 1]
+    # Held to an extant sequence shown beside them, where there is one.
+    held = client.get(url, {"extant": "c"}).content.decode()
+    assert viewer_data(held, "1")["sync"] == [0, 1, 1]
+    # One frame on MAFFT's columns: nothing to scroll with.
+    single = viewer_data(client.get(url, {"aln": "mafft"}).content.decode(), "0")
+    assert not single["locked"] and single["sync"] is None
+
+
+@pytest.mark.django_db
+def test_draws_fill_the_wells_or_come_in_a_fixed_number(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    job = finished_job(fake_storage)
+    add(client, job, "Node2", "Node3")
+    record = Library.objects.get()
+    url = f"/jobs/{job.id}/library/{record.id}/"
+    page = client.get(url, {"budget": "6", "draw_sites": "1"}).content.decode()
+    # Fill is the highlighted preset; the box shows what Fill drew (none here: see below).
+    assert 'name="draws" value="fill" data-draws-mode' in page
+    assert re.search(r'name="fill_preset" value="1"\s+class="mini on"', page)
+    assert re.search(r'name="samples" value="0"[^>]*class="filled"', page)
+    assert '<option value="1" selected>1</option>' in page
+    assert "3 wells per ancestor" in page
+    # Node2 has one uncertain site with one alternative, already its AltAll; Node3 none,
+    # and its ML protein is Node2's: two proteins in all, so four wells stay empty.
+    assert "2 selected" in page and "4 wells could not be filled" in page
+    # A preset means a fixed number; the number field is live again.
+    fixed = client.get(url, {"samples_preset": "2", "draws": "fill"}).content.decode()
+    assert 'name="draws" value="fixed" data-draws-mode' in fixed
+    assert re.search(r'name="samples" value="2"[^>]*per ancestor">', fixed)
+    # A typed number arrives with the mode library.js set: that number, not Fill.
+    typed = client.get(url, {"draws": "fixed", "samples": "7"}).content.decode()
+    assert re.search(r'name="samples" value="7"[^>]*per ancestor">', typed)
+    # Under Fill the box only shows what Fill drew: sent back, it changes nothing.
+    kept = client.get(url, {"draws": "fill", "samples": "7"}).content.decode()
+    assert 'name="draws" value="fill" data-draws-mode' in kept
+    assert re.search(r'name="samples" value="10"', kept)  # the saved number, for Save
+    # And the Fill button turns Fill back on from a fixed number.
+    again = client.get(url, {"fill_preset": "1", "draws": "fixed", "samples": "7"}).content.decode()
+    assert 'name="draws" value="fill" data-draws-mode' in again
+    # Save and Export carry both settings; the methods paragraph says what was drawn.
+    client.post(
+        f"{url}design/",
+        {"budget": "6", "strategy": "per_node", "samples": "10", "subs": "0", "alt_all": "1",
+         "altall": "0.2", "draws": "fill", "draw_sites": "2"},
+    )  # fmt: skip
+    saved = library.design_from(Library.objects.get().spec)
+    assert saved.axes.fill and saved.axes.draw_sites == 2
+    client.post(
+        f"{url}export/",
+        {"budget": "6", "strategy": "per_node", "samples": "10", "subs": "0", "alt_all": "1",
+         "altall": "0.2", "draws": "fill", "draw_sites": "2"},
+    )  # fmt: skip
+    methods = client.get(f"{url}exports/1/{library_export.METHODS}").content.decode()
+    assert "each changing exactly 2 uncertain site(s)" in methods
+    assert "filling each ancestor's equal share of the 6 wells" in methods

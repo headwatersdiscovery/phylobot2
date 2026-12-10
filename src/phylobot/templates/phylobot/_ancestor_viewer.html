@@ -83,6 +83,9 @@
         {% if has_posteriors %}<span class="legend-tiles" title="Posterior probability of each residue">{% for pp, style in legend %}<span style="{{ style }}">{{ pp }}</span>{% endfor %}</span>
         <button type="button" class="help-dot" popovertarget="help-sequence" aria-label="About the sequence">?</button><span class="help-popover" popover id="help-sequence"><strong>The sequence</strong><span><span>The most probable state at every site, gaps removed, coloured by its posterior probability. Click a residue for its row in Sites, where the alternatives are.</span><span>Copy and FASTA give this sequence; AltAll, the aligned versions and the probabilities are under Download.</span></span></span>{% endif %}
       </p>
+      {# Into a library (_library_add.html): this sequence, as Copy and FASTA above are. #}
+      <p class="library-actions">{% with shown_node=called.name|default:node %}{% with add_label="Add "|add:shown_node|add:" to" %}
+        {% include "phylobot/_library_add.html" with add_form="library-add-node" add_nodes=library_nodes %}{% endwith %}{% endwith %}</p>
     </details>
 
     <details class="viewer-section" id="ancestor"{% if called or description or paralogy %} open{% else %} data-folded{% endif %}>
@@ -118,13 +121,11 @@
         <li><a href="{{ excel_url }}" title="The Sites table below, every alignment column with the ancestor's states and the chosen sequences' residues.">sites table (Excel)</a></li>
         <li class="download-help"><button type="button" class="help-dot" popovertarget="help-downloads" aria-label="What each file is">?</button><span class="help-popover downloads-help" popover id="help-downloads"><strong>What each file is</strong><span>{% for label, href, note in downloads %}<span><b>{{ label }}</b> — {{ note }}</span>{% endfor %}<span><b>sites table (Excel)</b> — The Sites table below, every alignment column with the ancestor's states and the chosen sequences' residues; the same as its Download Excel.</span></span></span></li>
       </ul>
-      <p class="library-actions">{% with add_label="Add "|add:node|add:" to" %}
-        {% include "phylobot/_library_add.html" with add_form="library-add-node" add_nodes=library_nodes %}{% endwith %}</p>
     </details>
 
     {% if plots %}
     <details class="viewer-section" id="support" open>
-      <summary><h2>Support for {{ node }}</h2></summary>
+      <summary><h2>Support for {% if called %}{{ called.name }} ({{ node }}){% else %}{{ node }}{% endif %}</h2></summary>
       {# One grid for the whole section: row 1 is the ML histogram and the trace, #}
       {# row 2 the AltAll control and its histogram. Both partials emit grid items. #}
       <div class="support-grid">

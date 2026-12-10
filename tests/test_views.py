@@ -408,7 +408,7 @@ def test_file_tables_describe_every_file() -> None:
             "gaps-ml.tsv", "grasp_model.txt", "ancestors.gaps-parsimony.fasta",
             "ancestors.gaps-fitch.cds.fasta", "ancestors.gaps-ml.fasta",
             "ancestors.gaps-prank.fasta", "ancestors.gaps-grasp.fasta",
-            "codeml/codeml.tsv", "codeml/selection.tsv", "codeml/beb.tsv",
+            "codeml/codeml.tsv", "codeml/selection.tsv", "codeml/beb.tsv", "codeml/sites.tsv",
             "codeml/M8/ancestors.fasta", "codeml/M8/ancestors_codon_posteriors.tsv",
         )),
         "logs/nextflow.log", "logs/pipeline.log", "logs/params.json",
@@ -1788,6 +1788,58 @@ def test_tree_viewer(client: Client, fake_storage: FakeStorage) -> None:
     )
 
 
+def test_tree_viewer_first_load(client: Client, fake_storage: FakeStorage) -> None:
+    """A browser's navigation gets the page saying "Loading the tree…", which asks for the
+    viewer through HTMX; that answer replaces the history entry rather than adding one."""
+    job = viewer_job(fake_storage)
+    url = f"/jobs/{job.id}/tree/"
+    browser = {"Sec-Fetch-Mode": "navigate"}
+    page = client.get(url, {"node": "Node2"}, headers=browser).content.decode()
+    assert "<h1>Tree Viewer</h1>" in page and "Loading the tree…" in page
+    assert 'id="viewer-first-load"' in page and 'hx-trigger="load"' in page
+    assert f'hx-get="{url}?node=Node2"' in page
+    assert 'class="tree-node"' not in page  # the tree itself comes later
+    assert f'href="{url}?node=Node2&amp;full=1"' in page  # without JavaScript
+    # `full` draws it in one go
+    full = client.get(url, {"node": "Node2", "full": "1"}, headers=browser).content.decode()
+    assert 'class="tree-node"' in full and 'id="viewer-first-load"' not in full
+    assert 'id="viewer-busy"' in full and "full=1" not in full.split('id="tree-viewer"')[1][:400]
+    first = client.get(
+        url,
+        {"node": "Node2"},
+        headers={"HX-Request": "true", "HX-Trigger": "viewer-first-load"},
+    )
+    assert 'class="tree-node"' in first.content.decode()
+    assert "combination=mafft%2Fiqtree%2Fmodelfinder" in first["HX-Replace-Url"]
+    assert "HX-Push-Url" not in first
+    # others' jobs are still not found, even as a first load
+    theirs = other_users_job()
+    assert client.get(f"/jobs/{theirs.id}/tree/", headers=browser).status_code == 404
+
+
+def test_ancestor_viewer_first_load(client: Client, fake_storage: FakeStorage) -> None:
+    """As the tree viewer (views.first_load): "Loading the ancestor…", then the viewer."""
+    job = viewer_job(fake_storage)
+    url = f"/jobs/{job.id}/ancestors/"
+    browser = {"Sec-Fetch-Mode": "navigate"}
+    page = client.get(url, {"node": "Node2"}, headers=browser).content.decode()
+    assert "<h1>Ancestor Viewer</h1>" in page and "Loading the ancestor…" in page
+    assert 'id="viewer-first-load"' in page and f'hx-get="{url}?node=Node2"' in page
+    assert 'data-form="viewer"' in page and 'id="viewer" class="viewer' not in page
+    full = client.get(url, {"node": "Node2", "full": "1"}, headers=browser).content.decode()
+    assert 'id="viewer" class="viewer' in full and "Updating the ancestor…" in full
+    first = client.get(
+        url, {"node": "Node2"}, headers={"HX-Request": "true", "HX-Trigger": "viewer-first-load"}
+    )
+    assert 'id="viewer" class="viewer' in first.content.decode()
+    assert "node=Node2" in first["HX-Replace-Url"] and "HX-Push-Url" not in first
+    # A one-off button still redirects to the view it leads to.
+    added = client.get(url, {"node": "Node2", "add_extant": "a"}, headers=browser)
+    assert added.status_code == 302
+    theirs = other_users_job()
+    assert client.get(f"/jobs/{theirs.id}/ancestors/", headers=browser).status_code == 404
+
+
 def test_tree_viewer_branch_display(client: Client, fake_storage: FakeStorage) -> None:
     job = viewer_job(fake_storage)  # tree ((a,b)Node2,c<i>)Node1; UFBoot 88 at Node2
     url = f"/jobs/{job.id}/tree/"
@@ -2040,7 +2092,7 @@ def test_homologs_page_and_saved_searches(client: Client) -> None:
     page = client.get("/homologs/").content.decode()
     assert "Find Homologs" in page and "NCBI · ClusteredNR" in page
     assert 'id="homolog-filters"' not in page  # nothing to review until one is opened
-    assert "Load from Homologs" in client.get("/jobs/new/").content.decode()
+    assert "Find homologs of a protein" in client.get("/jobs/new/").content.decode()
 
     page = client.get("/homologs/").content.decode()
     # The Ime2 examples are no longer featured on the page (kept as fixtures, reachable by
@@ -2550,7 +2602,7 @@ def test_preview_names_codeml(client: Client) -> None:
     assert "Run PAML codeml (M1a, M2a) on every codon combination" in page
     page = client.get("/jobs/new/").content.decode()
     ticked = re.findall(r'name="codeml_models" value="(M\w+)"[^>]*checked', page)
-    assert ticked == ["M0", "M3", "M7", "M8"]
+    assert ticked == ["M0", "M1a", "M2a", "M3", "M7", "M8", "M8a"]
     assert "M1a vs M2a positive-selection test" in page
 
 

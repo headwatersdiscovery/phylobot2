@@ -85,12 +85,28 @@
             <span><strong>Include AltAll</strong></span></label>
           {% include "phylobot/_help.html" with id="altall" title="AltAll" body="AltAll is the standard robustness control for ancestral sequence reconstruction: one sequence that takes the second-most-likely state at every uncertain site at once. If a result holds for both the ML sequence and AltAll, it is robust to the reconstruction's uncertainty. Reference: <a href='https://doi.org/10.1093/molbev/msw223' target='_blank' rel='noopener noreferrer'>Eick et al. 2017</a>." %}
         </p>
-        <label class="axis-row">
+        {# Draws per ancestor: a number, or Fill, which is the number the wells allow (owner, #}
+        {# 2026-11-27). Fill and the numbers are presets beside the box; the hidden `draws` #}
+        {# holds the mode, set to "fixed" by library.js when a number is typed. Under Fill #}
+        {# the box shows what Fill drew. #}
+        <div class="axis-row draws-row">
           <span><strong>Posterior draws</strong> per ancestor</span>
-          <input type="number" name="samples" value="{{ axes.samples }}" min="0" max="10000">
-          <span class="presets">{% for n in sample_presets %}<button type="submit" name="samples"
-            value="{{ n }}" class="mini{% if n == axes.samples %} on{% endif %}">{{ n }}</button>{% endfor %}</span>
-          <span class="hint">one state drawn at each site from its own posterior; only “Spanning” picks them</span>
+          <input type="hidden" name="draws" value="{% if axes.fill %}fill{% else %}fixed{% endif %}" data-draws-mode>
+          <input type="number" name="samples" value="{% if axes.fill %}{{ fill_draws|default:0 }}{% else %}{{ axes.samples }}{% endif %}"
+                 min="0" max="10000" aria-label="Draws per ancestor"{% if axes.fill %} class="filled"{% endif %}>
+          <span class="presets"><button type="submit" name="fill_preset" value="1"
+            class="mini{% if axes.fill %} on{% endif %}" title="As many as the wells allow">Fill</button>{% for n in sample_presets %}<button type="submit" name="samples_preset"
+            value="{{ n }}" class="mini{% if not axes.fill and n == axes.samples %} on{% endif %}">{{ n }}</button>{% endfor %}</span>
+          {% include "phylobot/_help.html" with id="draws-help" title="Posterior draws" body="A draw is a sequence sampled from the ancestor's posterior probabilities. <b>Fill</b> draws as many as the wells allow: each ancestor gets an equal share of the wells, its ML sequence and AltAll come first, and draws fill the rest of its share, each one a protein not already in the library. <b>A number</b> draws that many per ancestor, repeats included, and the strategy chooses among them. IQ-TREE's posteriors are per site, so every site is drawn on its own: a draw says nothing about which changes go together." %}
+          <span class="hint">{% if axes.fill and fill_note %}{{ fill_note }}{% else %}one sequence per draw, ranked by the strategy above{% endif %}</span>
+        </div>
+        <label class="axis-row">
+          <span><strong>Sites changed per draw</strong></span>
+          <select name="draw_sites">{% for n in draw_site_choices %}
+            <option value="{{ n }}"{% if n == axes.draw_sites %} selected{% endif %}>{% if n %}{{ n }}{% else %}any{% endif %}</option>{% endfor %}
+          </select>
+          {% include "phylobot/_help.html" with id="draw-sites-help" title="Sites changed per draw" body="<b>any</b>: every site is drawn from its own posterior, so a draw departs from the ML sequence wherever the posterior allows — often at many sites. <b>A number k</b>: each draw changes exactly k of the uncertain sites (those with an alternative at or above the threshold). The sites are drawn in proportion to how likely the posterior makes leaving the ML state there, and each new residue in proportion to its probability among the plausible ones. 1 gives single-site variants, the likeliest most often." %}
+          <span class="hint">any: every site from its own posterior; 1: single-site variants; k: exactly k uncertain sites</span>
         </label>
         <label class="axis-row">
           <span><strong>Single-site alternates</strong></span>
@@ -104,10 +120,11 @@
       </fieldset>
     </div>
 
+    {# Centred and primary (owner, 2026-11-27): the controls refresh the section by #}
+    {# themselves, so this button is only needed without JavaScript or after typing in #}
+    {# a number field — and a quiet button at the end of a wide grid went unnoticed. #}
     <p class="design-actions">
-      <button type="submit">Update</button>
-      <span class="hint">Until it is saved (in the Controls panel), the design and the view
-        live in this page's address.</span>
+      <button type="submit" class="primary">Update</button>
     </p>
   </form>
 
@@ -126,6 +143,8 @@
     <input type="hidden" name="strategy" value="{{ design.strategy }}">
     <input type="hidden" name="samples" value="{{ axes.samples }}">
     <input type="hidden" name="subs" value="{{ axes.max_substitutions }}">
+    <input type="hidden" name="draws" value="{% if axes.fill %}fill{% else %}fixed{% endif %}">
+    <input type="hidden" name="draw_sites" value="{{ axes.draw_sites }}">
     {% if axes.alt_all %}<input type="hidden" name="alt_all" value="1">{% endif %}
     <input type="hidden" name="next" value="{{ request.get_full_path }}">
   </form>
@@ -137,6 +156,9 @@
   <p class="design-count">{{ candidates }} candidate{{ candidates|pluralize }} →
     <strong>{{ distinct }} distinct sequence{{ distinct|pluralize }}</strong> →
     {{ selection.members|length }} selected{% if dropped %} ({{ dropped }} left out by the budget){% endif %}.</p>
+  {% if draws_short %}<p class="hint design-short">{{ draws_short }} well{{ draws_short|pluralize }} could not be filled:
+    the ancestors have no more distinct draws{% if axes.draw_sites %} with {{ axes.draw_sites }} site{{ axes.draw_sites|pluralize }} changed{% endif %}.
+    Allow more sites per draw, or lower the threshold.</p>{% endif %}
   <p class="design-coverage hint">{{ coverage.sentence }}</p>
 
   {% if chart and not chart.empty %}
@@ -231,7 +253,7 @@
           <td class="num">{% if row.mean_pp %}{{ row.mean_pp|floatformat:3 }}{% else %}–{% endif %}</td>
           <td class="num">{% include "phylobot/_length_cell.html" with length=row.member.length warning=row.length_warning tip_id=row.anchor|add:"-length" %}</td>
           <td class="num">{% if row.differences is not None %}{{ row.differences }}{% else %}–{% endif %}</td>
-          <td class="hint">{% if row.source_url %}<a href="{{ row.source_url }}">{{ row.member.source.node }}</a>{% else %}{{ row.member.source.node }}{% endif %}</td>
+          <td class="hint">{% if row.source_url %}<a href="{{ row.source_url }}">{{ row.from_label }}</a>{% else %}{{ row.from_label }}{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -250,6 +272,8 @@
     <input type="hidden" name="strategy" value="{{ design.strategy }}">
     <input type="hidden" name="samples" value="{{ axes.samples }}">
     <input type="hidden" name="subs" value="{{ axes.max_substitutions }}">
+    <input type="hidden" name="draws" value="{% if axes.fill %}fill{% else %}fixed{% endif %}">
+    <input type="hidden" name="draw_sites" value="{{ axes.draw_sites }}">
     {% if axes.alt_all %}<input type="hidden" name="alt_all" value="1">{% endif %}
     <input type="hidden" name="next" value="{{ request.get_full_path }}">
   </form>

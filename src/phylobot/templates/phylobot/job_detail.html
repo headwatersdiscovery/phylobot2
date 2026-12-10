@@ -59,7 +59,7 @@
 {% endif %}
 {% include "phylobot/_job_tags.html" %}
 {% if job.imported_at %}
-  <p class="imported-banner"><span class="badge imported">Imported</span>
+  <p class="imported-banner" data-imported-mark><span class="badge imported">Imported</span>
     Imported {{ job.imported_at|date:"Y-m-d H:i" }} from a ZIP{% if job.imported_from.phylobot_version and job.imported_from.phylobot_version != "unknown" %}
     made by PhyloBot {{ job.imported_from.phylobot_version }}{% endif %}{% if job.exported_at %}
     on {{ job.exported_at|date:"Y-m-d" }}{% endif %}. Its results were computed
@@ -131,10 +131,96 @@
     try { localStorage.setItem(SCHEME_KEY, event.target.value); } catch {}
   });
   applyScheme(savedScheme());
+  // A step's task list, pinned. The native SVG <title> is a hover tooltip only, and a
+  // step of several hundred tasks (one per combination) cannot be read that way. Clicking
+  // a box copies that same <title> into a panel that stays open, scrolls, and follows the
+  // 5-second refresh, so a running step's tasks keep updating while it is open.
+  let pinnedStage = null;
+  // Nextflow's task statuses, as stages.Stage.tooltip lowercases them. Colours are in
+  // site.css, by the li's data-task.
+  const TASK_MARKS = {
+    completed: { key: "done", glyph: "✔" },
+    cached: { key: "done", glyph: "✔" },
+    running: { key: "running", glyph: "●" },
+    failed: { key: "failed", glyph: "✖" },
+    aborted: { key: "failed", glyph: "✖" },
+    "": { key: "waiting", glyph: "○" },
+  };
+  const STAGE_TIMES = /^(Started|Finished|Took|Running for) /;
+  function stageTasks() { return document.querySelector("[data-stage-tasks]"); }
+  function showStageTasks(name) {
+    const panel = stageTasks();
+    const box = name && document.querySelector(`.stage[data-stage="${CSS.escape(name)}"]`);
+    if (!panel) return;
+    if (!box) { closeStageTasks(); return; }
+    const title = box.querySelector("title");
+    const [heading, ...lines] = (title ? title.textContent : "").split("\n");
+    panel.querySelector("[data-stage-tasks-title]").textContent = heading || name;
+    // The tooltip ends with the step's own times (_job_stages.html): they are not tasks,
+    // so they go under the list rather than into it.
+    const tasks = lines.filter((line) => line.trim() && !STAGE_TIMES.test(line));
+    const times = lines.filter((line) => STAGE_TIMES.test(line));
+    const meta = panel.querySelector("[data-stage-tasks-meta]");
+    meta.textContent = times.join(" · ");
+    meta.hidden = !times.length;
+    const list = panel.querySelector("[data-stage-tasks-list]");
+    list.replaceChildren(...tasks.map((line) => {
+      const item = document.createElement("li");
+      // A glyph per task, so a list of hundreds can be skimmed. The status is the last
+      // ": " field (stages.Stage.tooltip writes "<name>: <status>[, <time>]"), and task
+      // names hold colons of their own (executors.task_name: "PHYLOBOT:ALIGN_MAFFT ...").
+      const cut = line.lastIndexOf(": ");
+      const status = cut < 0 ? "" : line.slice(cut + 2).split(",")[0].trim().toLowerCase();
+      const kind = TASK_MARKS[status] || TASK_MARKS[""];
+      item.dataset.task = kind.key;
+      const mark = document.createElement("span");
+      mark.className = "task-mark";
+      mark.textContent = kind.glyph;
+      mark.title = status || "not started";  // the glyph's meaning, for a pointer
+      mark.setAttribute("aria-hidden", "true");  // the status is in the text beside it
+      const text = document.createElement("span");
+      text.textContent = line;  // task names and statuses are text, never markup
+      item.append(mark, text);
+      return item;
+    }));
+    list.hidden = !list.children.length;
+    panel.hidden = false;
+    pinnedStage = name;
+    document.querySelectorAll(".stage.pinned").forEach((el) => el.classList.remove("pinned"));
+    box.classList.add("pinned");
+  }
+  function closeStageTasks() {
+    const panel = stageTasks();
+    if (panel) panel.hidden = true;
+    document.querySelectorAll(".stage.pinned").forEach((el) => el.classList.remove("pinned"));
+    pinnedStage = null;
+  }
+  document.body.addEventListener("click", (event) => {
+    if (event.target.closest("[data-stage-tasks-close]")) { closeStageTasks(); return; }
+    const box = event.target.closest(".stage[data-stage]");
+    if (!box) {
+      if (pinnedStage && !event.target.closest("[data-stage-tasks]")) closeStageTasks();
+      return;
+    }
+    if (box.dataset.stage === pinnedStage) closeStageTasks();
+    else showStageTasks(box.dataset.stage);
+  });
+  document.body.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && pinnedStage) { closeStageTasks(); return; }
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const box = event.target.closest && event.target.closest(".stage[data-stage]");
+    if (!box) return;
+    event.preventDefault();
+    if (box.dataset.stage === pinnedStage) closeStageTasks();
+    else showStageTasks(box.dataset.stage);
+  });
   document.body.addEventListener("htmx:afterSwap", () => {
     const panel = document.getElementById("job-stages");
     if (panel && stagesOpen !== null) panel.open = stagesOpen;
     applyScheme(savedScheme());
+    // The swap replaced the graph: rebuild the pinned list from the new boxes, so it
+    // shows the step's tasks as they now are (and closes if the step is gone).
+    if (pinnedStage) showStageTasks(pinnedStage);
   });
   document.getElementById("delete-job").addEventListener("click", (event) => {
     const button = event.currentTarget;

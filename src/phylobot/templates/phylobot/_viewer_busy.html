@@ -1,0 +1,13 @@
+{# The overlay while a viewer is drawn (viewer_busy.js): from the start on a first load #}
+{# (views.first_load), else once a change to the viewer's form (busy_form) has taken a #}
+{# moment. busy_loading / busy_updating are what it says in each case. #}
+<div id="viewer-busy" class="busy-overlay" role="status" aria-live="polite"
+     data-form="{{ busy_form }}" data-first="{{ first_load_id }}" data-updating="{{ busy_updating }}"{% if not loading_url %} hidden{% endif %}>
+  <div class="busy-card">
+    <div class="busy-tiles" aria-hidden="true">
+      <span></span><span></span><span></span><span></span><span></span><span></span>
+    </div>
+    <p class="busy-label">{% if loading_url %}{{ busy_loading }}{% else %}{{ busy_updating }}{% endif %}</p>
+    <p class="busy-note hint" hidden></p>
+  </div>
+</div>

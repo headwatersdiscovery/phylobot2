@@ -12,11 +12,13 @@ FIXTURES = Path(__file__).parent / "fixtures" / "codeml"
 
 
 def test_models_and_defaults() -> None:
-    # Owner decision 2026-10-01: M0, M3, M7, M8 ticked; M1a/M2a offered, unticked.
-    assert codeml.DEFAULT_MODELS == ["M0", "M3", "M7", "M8"]
-    assert [m.key for m in codeml.SITE_MODELS] == ["M0", "M1a", "M2a", "M3", "M7", "M8", "FR"]
+    # Owner decisions 2026-10-01 and 2026-12-01: both positive-selection pairs ticked.
+    assert codeml.DEFAULT_MODELS == ["M0", "M1a", "M2a", "M3", "M7", "M8", "M8a"]
+    assert [m.key for m in codeml.SITE_MODELS] == [
+        "M0", "M1a", "M2a", "M3", "M7", "M8", "M8a", "FR",
+    ]  # fmt: skip
     assert codeml.MODELS["M8"].starts == (0.5, 2.0)  # local optima: two starts
-    assert codeml.TESTS == (("M1a", "M2a"), ("M7", "M8"))
+    assert codeml.TESTS == (("M1a", "M2a", 2), ("M7", "M8", 2), ("M8a", "M8", 1))
 
 
 def test_control_files(tmp_path: Path) -> None:
@@ -27,6 +29,10 @@ def test_control_files(tmp_path: Path) -> None:
     m8 = (tmp_path / "M8" / "start2.ctl").read_text()
     assert "NSsites = 8" in m8 and "ncatG = 10" in m8 and "omega = 2.0" in m8
     assert "icode = 1" in m8 and "verbose = 2" in m8 and "RateAncestor = 1" in m8
+    assert "fix_omega = 0" in m8
+    codeml.write_controls(tmp_path, ["M8a"], icode=1)
+    m8a = (tmp_path / "M8a" / "start1.ctl").read_text()
+    assert "NSsites = 8" in m8a and "fix_omega = 1" in m8a and "omega = 1.0" in m8a
 
 
 def test_likelihood_ratio_tests() -> None:
@@ -36,6 +42,44 @@ def test_likelihood_ratio_tests() -> None:
     assert (test.null, test.alternative) == ("M7", "M8")
     assert test.statistic == pytest.approx(120.128) and test.p_value < 1e-20
     assert codeml.likelihood_ratio_tests({"M2a": -1.0}) == []  # M1a didn't run
+    # M8a vs M8 (lysin, 12 sequences): 1 df on a boundary, so also the 50:50 mixture.
+    [m7, strict] = codeml.likelihood_ratio_tests(
+        {"M7": -3025.316789, "M8": -2993.879940, "M8a": -3022.242392}
+    )
+    assert (strict.null, strict.alternative, strict.df) == ("M8a", "M8", 1) and m7.df == 2
+    assert strict.statistic == pytest.approx(56.7249, abs=1e-3)
+    assert strict.p_mixture == pytest.approx(strict.p_value / 2)
+    assert codeml.chi2_sf_1df(3.841) == pytest.approx(0.05, abs=1e-4)  # chi2(1) 95% point
+    [none] = codeml.likelihood_ratio_tests({"M8": -10.0, "M8a": -10.0})
+    assert none.p_value == 1.0 and none.p_mixture == 1.0
+
+
+def test_site_omegas_from_rst() -> None:
+    """Every column's mean dN/dS and P(dN/dS > 1): BEB for M2a and M8 (summing the
+    classes above 1), NEB for M3 and M8a (whose extra class is at 1: never positive)."""
+
+    def sites(model: str) -> list[codeml.SiteOmega]:
+        fit = codeml.parse_mlc((FIXTURES / f"lysin12_{model}.mlc").read_text())
+        return codeml.parse_site_omegas((FIXTURES / f"lysin12_{model}.rst").read_text(),
+                                        fit.omegas)  # fmt: skip
+
+    m8, m2a, m3, m8a = sites("M8"), sites("M2a"), sites("M3"), sites("M8a")
+    assert len(m8) == len(m2a) == len(m3) == len(m8a) == 134  # codons in the alignment
+    assert (m8[3].site, m8[3].residue, m8[3].mean_omega, m8[3].method) == (4, "H", 3.137, "BEB")
+    assert m8[3].p_positive == pytest.approx(0.99942, abs=1e-5)
+    assert {s.method for s in m2a} == {"BEB"} and {s.method for s in m3} == {"NEB"}
+    # The BEB sites above 0.95 are mlc's list (18 for M8, as the job page shows them).
+    assert sum(s.p_positive > 0.95 for s in m8) == 18
+    assert m8[0].p_positive < 0.01 and m8[0].mean_omega == 0.214
+    assert m3[3].p_positive == 0.999 and m3[3].mean_omega == 3.347
+    assert max(s.p_positive for s in m8a) == 0  # its last class is held at dN/dS = 1
+    m8a_fit = codeml.parse_mlc((FIXTURES / "lysin12_M8a.mlc").read_text())
+    assert m8a_fit.summary("M8a").startswith("0.479 beta(p =") and m8a_fit.summary("M8a").endswith(
+        "0.521 at ω = 1"
+    )
+    assert codeml.parse_site_omegas("no tables here", None) == []
+    with pytest.raises(ValueError, match="BEB classes"):
+        codeml.parse_site_omegas((FIXTURES / "lysin12_M8.rst").read_text(), [0.5, 2.0])
 
 
 def test_parse_mlc_on_lysin() -> None:
@@ -101,7 +145,12 @@ def test_export(tmp_path: Path) -> None:
     rows = [line.split("\t") for line in (out / "codeml.tsv").read_text().splitlines()]
     assert [r[0] for r in rows[1:]] == ["M0", "M8"]
     assert rows[2][1] == "-4464.620176" and rows[2][6] == "0.5: -4470.0000; 2: -4464.6202"
-    assert (out / "selection.tsv").read_text().splitlines() == ["test\tstatistic\tdf\tp_value"]
+    assert (out / "selection.tsv").read_text().splitlines() == [
+        "test\tstatistic\tdf\tp_value\tp_mixture"
+    ]
+    assert (out / "sites.tsv").read_text().splitlines() == [
+        "model\tsite\tresidue\tmethod\tmean_omega\tp_positive"
+    ]  # the fixture's rst has no per-site table
     assert (out / "beb.tsv").read_text().splitlines()[1].startswith("M8\t4\tH\t1.000")
     # Ancestors under our node names; I wins at site 2 of Node1 (0.6 summed) with ATT.
     assert (out / "M8" / "ancestors.fasta").read_text().split() == [">Node1", "MI", ">Node2", "ML"]

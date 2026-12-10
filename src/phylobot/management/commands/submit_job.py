@@ -70,8 +70,10 @@ class Command(BaseCommand):
                 raise CommandError(f"no such file: {path}")
         params = {
             "stop_after": options["stop_after"],
-            "aligners": options["aligners"],
-            "tree_builders": options["tree_builders"],
+            # Lists, as the web form stores them: readers of a stored job iterate
+            # these, and a comma-separated string iterates character by character.
+            "aligners": [a for a in options["aligners"].split(",") if a],
+            "tree_builders": [t for t in options["tree_builders"].split(",") if t],
             "modelfinder": not options["no_modelfinder"],
             "fixed_models": options["fixed_models"],
             "models": models or None,

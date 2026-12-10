@@ -1,0 +1,32 @@
+{% comment %}The home page's Quick Start tiles: include with name="sequences" | "protein" | "alignment" |
+  "accuracy". Drawn in the job page's viewer-icon style (alingment_icon.png and its siblings:
+  heavy ink, rounded blocks, FASTA chevrons), but in currentColor so every skin colours them.{% endcomment %}
+<svg class="start-icon" width="44" height="44" viewBox="0 0 48 48" aria-hidden="true" fill="currentColor"
+     stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+  {% if name == "sequences" %}{# Unaligned: rows of different lengths, no gaps. #}
+  <g fill="none" stroke-width="2.4"><path d="m3 5.5 3.5 2.5L3 10.5"/><path d="m3 17.5 3.5 2.5L3 22.5"/><path d="m3 29.5 3.5 2.5L3 34.5"/><path d="m3 41.5 3.5 2.5L3 46.5"/></g>
+  <g stroke="none">
+    <rect x="10" y="4" width="7" height="8" rx="2"/><rect x="19" y="4" width="7" height="8" rx="2"/><rect x="28" y="4" width="7" height="8" rx="2"/><rect x="37" y="4" width="7" height="8" rx="2"/>
+    <rect x="10" y="16" width="7" height="8" rx="2"/><rect x="19" y="16" width="7" height="8" rx="2"/>
+    <rect x="10" y="28" width="7" height="8" rx="2"/><rect x="19" y="28" width="7" height="8" rx="2"/><rect x="28" y="28" width="7" height="8" rx="2"/>
+    <rect x="10" y="40" width="7" height="8" rx="2"/><rect x="19" y="40" width="7" height="8" rx="2"/><rect x="28" y="40" width="7" height="8" rx="2"/><rect x="37" y="40" width="7" height="8" rx="2"/>
+  </g>
+  {% elif name == "protein" %}{# A ribbon cartoon: a helix, a loop, a strand's arrow. #}
+  <path fill="none" stroke-width="3" d="M5 24C5 10 12 6 14 12c2 6-6 8-3-2 2-6 8-6 9 2 1 6-6 8-3-2 2-6 8-6 9 2 1 6-6 8-3-2 2-6 8-6 9 2 1 6-4 10 4 10 6 0 7 6 4 9"/>
+  <path stroke="none" d="M42 30v8H14v4l-9-7.5 9-7.5v3Z"/>
+  {% elif name == "alignment" %}{# Equal rows, gaps where residues are missing: alingment_icon.png. #}
+  <g fill="none" stroke-width="2.4"><path d="m3 5.5 3.5 2.5L3 10.5"/><path d="m3 17.5 3.5 2.5L3 22.5"/><path d="m3 29.5 3.5 2.5L3 34.5"/><path d="m3 41.5 3.5 2.5L3 46.5"/></g>
+  <g stroke="none">
+    <rect x="10" y="4" width="7" height="8" rx="2"/><rect x="19" y="4" width="7" height="8" rx="2"/><rect x="28" y="4" width="7" height="8" rx="2"/><rect x="37" y="4" width="7" height="8" rx="2"/>
+    <rect x="10" y="16" width="7" height="8" rx="2"/><rect x="28" y="16" width="7" height="8" rx="2"/><rect x="37" y="16" width="7" height="8" rx="2"/>
+    <rect x="10" y="28" width="7" height="8" rx="2"/><rect x="19" y="28" width="7" height="8" rx="2"/><rect x="28" y="28" width="7" height="8" rx="2"/>
+    <rect x="10" y="40" width="7" height="8" rx="2"/><rect x="28" y="40" width="7" height="8" rx="2"/><rect x="37" y="40" width="7" height="8" rx="2"/>
+  </g>
+  <g fill="none" stroke-width="2.4"><path d="M20 20h5"/><path d="M38 32h5"/><path d="M20 44h5"/></g>
+  {% elif name == "accuracy" %}{# A known tree, and a tick: what the job recovered matches it. #}
+  <g fill="none" stroke-width="2.8"><path d="M2 22h6"/><path d="M8 10v24"/><path d="M8 10h6"/><path d="M14 5v10"/><path d="M14 5h8"/><path d="M14 15h8"/><path d="M8 34h6"/><path d="M14 27v14"/><path d="M14 27h8"/><path d="M14 41h4"/></g>
+  <g stroke="none"><circle cx="23" cy="5" r="3.2"/><circle cx="23" cy="15" r="3.2"/><circle cx="23" cy="27" r="3.2"/><circle cx="19" cy="41" r="3.2"/></g>
+  <circle cx="37" cy="37" r="9.5" fill="none" stroke-width="2.8"/>
+  <path fill="none" stroke-width="3.2" d="m32.5 37.5 3 3 6-6.5"/>
+  {% endif %}
+</svg>

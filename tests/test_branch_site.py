@@ -395,3 +395,89 @@ def test_job_page(client: Client, fake_storage: FakeStorage) -> None:
     )
     page = client.get(f"/jobs/{job.id}/").content.decode()
     assert "No significant evidence" in page and "so these are not evidence of" in page
+
+
+@pytest.mark.django_db
+def test_selection_section_and_the_site_models_beside(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    """The job page gathers codeml into its own section, with the branch-site tests run from
+    the job under the site models of their tree; a test's own page sets its two models
+    beside the site models when they share the tree, and says so when they do not."""
+    parent = codon_job(fake_storage)
+    prefix = f"jobs/{parent.id}/results/"
+    codon_key = "mafft/iqtree/modelfinder_codon"
+    other_tree = "(a:0.1,c:0.2,(b:0.3,d:0.4)Node3:0.2)Node1;"  # another branching order
+    files = {
+        "model_comparison.tsv": "aligner\ttree\tmodel_key\tmodel\tlog_likelihood\tfree_parameters"
+        "\taic\taicc\tbic\tdelta_bic\tw_bic\tw_aic\tw_aicc\trank_bic\tdata\n"
+        "mafft\tiqtree\tmodelfinder_codon\tGY+F3X4\t-3009.9\t26\t6071.7\t6084.9\t6147.1\t0\t1"
+        "\t1\t1\t1\tcodon\n"
+        "mafft\tiqtree\tLG\tLG\t-1994.5\t22\t4033.0\t4042.1\t4096.7\t0\t1\t1\t1\t1\tamino\n",
+        "mafft/iqtree/LG/tree.nwk": other_tree,
+        f"{codon_key}/codeml/codeml.tsv": "model\tlog_likelihood\tfree_parameters\tkappa"
+        "\ttree_length\testimates\tstarts\n"
+        "M1a\t-3020.5\t24\t1.5\t6.0\t0.6 at ω = 0.08; 0.4 at ω = 1\t0.4: -3020.5\n"
+        "M2a\t-2995.0\t26\t1.6\t6.3\t0.2 at ω = 3.1\t0.5: -2995.0\n",
+        f"{codon_key}/codeml/selection.tsv": "test\tstatistic\tdf\tp_value\n"
+        "M1a vs M2a\t51.0\t2\t8.4e-12\n",
+        f"{codon_key}/codeml/beb.tsv": "model\tsite\tresidue\tp_positive\tmean_omega\tse\n"
+        "M2a\t4\tH\t0.999\t3.1\t0.5\n",
+    }
+    for name, text in files.items():
+        fake_storage.objects[prefix + name] = text.encode()
+    codons = fake_storage.objects[prefix + "mafft/alignment.cds.fasta"]
+    same = branch_site.tree_key(codons, UNROOTED, 1)
+    other = branch_site.tree_key(codons, other_tree, 1)
+    assert same != other
+
+    def test_job(node: str, combination: str, tree: str, label: str) -> Job:
+        of = {"job": str(parent.id), "combination": combination, "aligner": "mafft",
+              "label": label, "node": node, "scope": "branch", "branches": 1,
+              "tree_key": tree, "key": node + tree}  # fmt: skip
+        job = Job.objects.create(owner=local_user(), name=f"bs {node}",
+                                 params=PARAMS | {"branch_site_of": of})  # fmt: skip
+        assert jobs.mark(job.id, Job.Status.RUNNING) and jobs.mark(job.id, Job.Status.SUCCEEDED)
+        out = f"jobs/{job.id}/results/branch_site/"
+        for name, text in {
+            "test.tsv": "statistic\tdf\tp_value\tp_mixture\n39.2\t1\t3.8e-10\t1.9e-10\n",
+            "models.tsv": "model\tlog_likelihood\tfree_parameters\tkappa\tp0\tp1\tp2a\tp2b\t"
+            "omega0\tomega2\tstarts\nA\t-3005.09\t26\t1.6\t0.33\t0.47\t0.08\t0.11\t0.077\t3.28\t"
+            "x\nA_null\t-3024.70\t25\t1.4\t0.42\t0.58\t0\t0\t0.092\t1\tx\n",
+            "beb.tsv": "site\tresidue\tp_positive\n12\tK\t0.991\n",
+        }.items():
+            fake_storage.objects[out + name] = text.encode()
+        return job
+
+    on_same = test_job("Node2", codon_key, same, "MAFFT · IQ-TREE · ModelFinder (codon)")
+    on_other = test_job("Node3", "mafft/iqtree/LG", other, "MAFFT · IQ-TREE · LG")
+
+    page = client.get(f"/jobs/{parent.id}/").content.decode()
+    assert 'id="selection"' in page and 'href="#selection"' in page  # its own section, in the TOC
+    results_part = page[page.index('id="results"') : page.index('id="selection"')]
+    assert "PAML codeml on this alignment: in" in results_part
+    assert "M1a vs M2a" not in results_part  # the alignment's own section only points there
+    selection = page[page.index('id="selection"') :]
+    assert "M1a vs M2a: 2ΔlnL = 51.0" in selection
+    assert "Positive selection on chosen branches" in selection
+    assert f"/jobs/{on_same.id}/" in selection and f"/jobs/{on_other.id}/" in selection
+    assert "positive selection on the foreground supported at 5%" in selection
+    assert selection.count("whose branching order differs from this one") == 1
+    assert "On the tree of MAFFT · IQ-TREE · LG" in selection
+    assert f"?combination={codon_key.replace('/', '%2F')}#branch-site" in selection
+
+    page = client.get(f"/jobs/{on_same.id}/").content.decode()
+    assert "Beside the Site Models</h3>" in page and "help-branch-site-kind" in page
+    assert "<td>M1a</td><td>-3020.50</td>" in page and "<strong>Model A</strong>" in page
+    assert "M1a vs M2a, 2ΔlnL = 51.0" in page
+    page = client.get(f"/jobs/{on_other.id}/").content.decode()
+    assert "Beside the Site Models" not in page
+    assert "ran on\n    another tree" in page and "#branch-site" in page
+
+    # The tree viewer says which tree the site models ran on before a test is run.
+    viewer = client.get(f"/jobs/{parent.id}/tree/", {"combination": "mafft/iqtree/LG"})
+    assert "codeml&#x27;s site models ran on another tree" in viewer.content.decode() or (
+        "codeml's site models ran on another tree" in viewer.content.decode()
+    )
+    viewer = client.get(f"/jobs/{parent.id}/tree/", {"combination": codon_key})
+    assert "ran on this tree too" in viewer.content.decode()

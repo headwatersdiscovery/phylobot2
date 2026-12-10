@@ -48,13 +48,14 @@ SCHEMES = {
     "steps": "When along the path each site changed",
     "chemistry": "Ancestral residue, by chemistry",
     "hydropathy": "Ancestral residue, by hydropathy",
+    "selection": "Selection: codeml's dN/dS per site",
     "confidence": "The structure's own confidence",
 }
 # What each scheme shows, for the "?" beside the page's Colour menu.
 ABOUT = {
     "pp": "How sure the reconstruction is of each residue: the posterior probability of the "
     "ancestor's most probable state at the site, in the ancestor viewer's colours. Red sites "
-    "are the ones to doubt.",
+    "are the uncertain ones.",
     "differs": "The ancestor against the protein the structure is of: where it has another "
     "residue, and where it has none. What you would change in that protein to make the "
     "ancestor.",
@@ -66,11 +67,29 @@ ABOUT = {
     "aromatic, polar, and glycine, proline and cysteine.",
     "hydropathy": "The ancestor's residue on the Kyte-Doolittle scale, from hydrophilic "
     "(blue) to hydrophobic (orange).",
+    "selection": "Each site's posterior mean dN/dS under codeml's site model (M8, else M2a, "
+    "else M3), from the job's coding DNA: blue sites are held in place by constraint, grey "
+    "ones change about as fast as silent changes, red ones faster (positive selection). "
+    "Across the whole tree, not this ancestor alone.",
     "confidence": "Nothing of the ancestor: the structure's own B-factors, or for a "
     "predicted model its pLDDT, in AlphaFold's bands. Where a model is unsure, so is "
     "anything painted on it.",
 }
 DEFAULT_SCHEME = "pp"
+
+
+# Mean dN/dS per site: a diverging scale around 1 (neutral), blue below and red above.
+OMEGA_BANDS = [
+    (0.0, "Below 0.2: strongly constrained", "#2166ac"),
+    (0.2, "0.2 to 0.5", "#92c5de"),
+    (0.5, "0.5 to 1", "#e0e0e0"),
+    (1.0, "1 to 2", "#f4a582"),
+    (2.0, "Above 2: positive selection", "#b2182b"),
+]
+
+
+def omega_colour(omega: float) -> str:
+    return next(c for least, _, c in reversed(OMEGA_BANDS) if omega >= least)
 
 
 @dataclass(frozen=True)
@@ -125,13 +144,15 @@ def step_colour(index: int, count: int) -> str:
     return hexed(blend(_RAMP[low], _RAMP[low + 1], at - low))
 
 
-def available(compared: bool, has_pp: bool, has_steps: bool = False) -> list[str]:
+def available(
+    compared: bool, has_pp: bool, has_steps: bool = False, has_omegas: bool = False
+) -> list[str]:
     """The schemes this view can draw."""
     keys = []
     for key in SCHEMES:
         if (key == "pp" and not has_pp) or (key == "changes" and not compared):
             continue
-        if key == "steps" and not has_steps:
+        if (key == "steps" and not has_steps) or (key == "selection" and not has_omegas):
             continue
         keys.append(key)
     return keys
@@ -158,6 +179,8 @@ def paint(
     predicted: bool,
     reverse: bool = False,
     steps: Steps | None = None,
+    omegas: dict[int, float] | None = None,
+    omega_model: str = "",
 ) -> Painted:
     """Every site's colour in `scheme`. `predicted`: the structure is a predicted model,
     whose B-factor column is pLDDT. `reverse`: the sites hold the page's *second* sequence
@@ -212,6 +235,14 @@ def paint(
             ("Not in the alignment", UNMAPPED),
         ]
         return Painted(colours, legend)
+    if scheme == "selection" and omegas is not None:
+        colours = []
+        for site in sites:
+            omega = omegas.get(site.column) if site.column is not None else None
+            colours.append(UNMAPPED if not site.mapped or omega is None else omega_colour(omega))
+        legend = [(label, c) for _, label, c in OMEGA_BANDS]
+        return Painted(colours, [*legend, ("Not in the alignment", UNMAPPED)],
+                       f"Mean dN/dS per site ({omega_model})")  # fmt: skip
     if scheme == "steps" and steps is not None:
         count = len(steps.branches)
         colours = []

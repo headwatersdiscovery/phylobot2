@@ -1,0 +1,62 @@
+SUBSTITUTION PROCESS
+--------------------
+
+Mixture model of substitution: MIX{LG+F+F,LG+FC20pi1,LG+FC20pi2,LG+FC20pi3,LG+FC20pi4,LG+FC20pi5,LG+FC20pi6,LG+FC20pi7,LG+FC20pi8,LG+FC20pi9,LG+FC20pi10,LG+FC20pi11,LG+FC20pi12,LG+FC20pi13,LG+FC20pi14,LG+FC20pi15,LG+FC20pi16,LG+FC20pi17,LG+FC20pi18,LG+FC20pi19,LG+FC20pi20}+G4
+
+  No  Component      Rate    Weight   Parameters
+   1  LG+F          1.0000   0.6372   LG+F+F
+   2  LG+FC20pi1    1.0000   0.0181   LG+FC20pi1
+   3  LG+FC20pi2    1.0000   0.0171   LG+FC20pi2
+   4  LG+FC20pi3    1.0000   0.0124   LG+FC20pi3
+   5  LG+FC20pi4    1.0000   0.0162   LG+FC20pi4
+   6  LG+FC20pi5    1.0000   0.0073   LG+FC20pi5
+   7  LG+FC20pi6    1.0000   0.0372   LG+FC20pi6
+   8  LG+FC20pi7    1.0000   0.0068   LG+FC20pi7
+   9  LG+FC20pi8    1.0000   0.0077   LG+FC20pi8
+  10  LG+FC20pi9    1.0000   0.0253   LG+FC20pi9
+  11  LG+FC20pi10   1.0000   0.0008   LG+FC20pi10
+  12  LG+FC20pi11   1.0000   0.0451   LG+FC20pi11
+  13  LG+FC20pi12   1.0000   0.0300   LG+FC20pi12
+  14  LG+FC20pi13   1.0000   0.0152   LG+FC20pi13
+  15  LG+FC20pi14   1.0000   0.0008   LG+FC20pi14
+  16  LG+FC20pi15   1.0000   0.0130   LG+FC20pi15
+  17  LG+FC20pi16   1.0000   0.0509   LG+FC20pi16
+  18  LG+FC20pi17   1.0000   0.0422   LG+FC20pi17
+  19  LG+FC20pi18   1.0000   0.0103   LG+FC20pi18
+  20  LG+FC20pi19   1.0000   0.0000   LG+FC20pi19
+  21  LG+FC20pi20   1.0000   0.0066   LG+FC20pi20
+
+Model for mixture component 1: LG+F
+State frequencies: (empirical counts from alignment)
+
+  pi(A) = 0.0575
+  pi(R) = 0.0444
+  pi(N) = 0.0640
+  pi(D) = 0.0584
+  pi(C) = 0.0120
+  pi(Q) = 0.0407
+  pi(E) = 0.0593
+  pi(G) = 0.0460
+  pi(H) = 0.0374
+  pi(I) = 0.0617
+  pi(L) = 0.0911
+  pi(K) = 0.0570
+  pi(M) = 0.0253
+  pi(F) = 0.0386
+  pi(P) = 0.0591
+  pi(S) = 0.0937
+  pi(T) = 0.0512
+  pi(W) = 0.0113
+  pi(Y) = 0.0367
+  pi(V) = 0.0549
+
+
+Model of rate heterogeneity: Gamma with 4 categories
+Gamma shape alpha: 0.6709
+
+ Category  Relative_rate  Proportion
+  1         0.0680         0.2500
+  2         0.3495         0.2500
+  3         0.9136         0.2500
+  4         2.6689         0.2500
+Relative rates are computed as MEAN of the portion of the Gamma distribution falling in the category.

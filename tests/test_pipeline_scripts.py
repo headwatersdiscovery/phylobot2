@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from phylobot import ancestors, catalog
+from phylobot import ancestors, catalog, fitted_model
 from phylobot.pipeline import export
 from phylobot.pipeline.export import parse_fit, parse_modelfinder, quote, supports_by_node
 
@@ -515,6 +515,11 @@ def test_export_alignment_and_tree_for_early_stops(tmp_path: Path) -> None:
     assert json.loads((out / "rooting.json").read_text())["outgroup"] == ["seq 1"]
     assert (out / "fit.tsv").is_file() and (out / "model.txt").read_text() == "LG+G4\n"
     assert not (out / "modelfinder.tsv").exists()  # a fixed model: no ranking
+    # The fitted model's values (the Simulations page's "fitted model"), and only those.
+    parameters = (out / "model_parameters.txt").read_text()
+    assert parameters.startswith("SUBSTITUTION PROCESS") and "s0001" not in parameters
+    fitted = fitted_model.parse(parameters)
+    assert fitted.matrix == "LG" and fitted.alpha is not None and not fitted.frequencies
 
     # A ModelFinder combination: the ranking comes from MODELFINDER's own report
     export_tree(tmp_path / "names.tsv", tmp_path / "aln.fasta", tmp_path / "tree.nwk",

@@ -436,7 +436,8 @@ def test_search_page_shows_speed_and_recent_times(
 ) -> None:
     page = client.get("/homologs/").content.decode()
     assert page.count('class="speed fast"') == 2 and page.count('class="speed slow"') == 3
-    assert "Ime2: 16 min" in page and "Ime2: 39 s" in page
+    assert "Measured: 16 min" in page and "Measured: 39 s" in page
+    assert "Ime2:" not in page
     assert "recent searches here" not in page
     search = new()
     now = timezone.now()

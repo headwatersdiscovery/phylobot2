@@ -1,0 +1,25 @@
+{# Two menus for one of a job's combinations (phylobot.model_menus): the alignment, then #}
+{# its models, the best fit by BIC first and marked ★. Choosing an alignment asks #}
+{# `options_url` again (the job from `job_input`), which starts it on its best model. #}
+{# The form posts only `combination`, the model menu's value. With `model_refresh`, the #}
+{# model menu asks again too (a page whose other menus follow the model). #}
+{% with m=menus %}
+<p class="model-menus">
+  <label>Alignment
+    <select name="{{ aligner_param }}" id="{{ aligner_id }}"
+            hx-get="{{ options_url }}" hx-include="{{ job_input }}"
+            hx-target="{{ options_target }}" hx-swap="innerHTML" hx-trigger="change">
+      {% for key, label in m.alignments %}
+        <option value="{{ key }}"{% if key == m.aligner %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select></label>
+  <label>Model
+    <select name="combination" id="{{ model_id }}" data-best="{{ m.best }}"
+            {% if model_refresh %}hx-get="{{ options_url }}" hx-include="{{ job_input }}, #{{ aligner_id }}, this"
+            hx-target="{{ options_target }}" hx-swap="innerHTML" hx-trigger="change"{% endif %}>
+      {% for choice in m.models %}
+        <option value="{{ choice.key }}"{% if choice.key == m.combination %} selected{% endif %}>{% if choice.key == m.best %}★ {{ choice.model_text }} (best fit by BIC){% else %}{{ choice.model_text }}{% if choice.rank %} · BIC rank {{ choice.rank }}{% endif %}{% endif %}</option>
+      {% endfor %}
+    </select></label>
+</p>
+{% endwith %}

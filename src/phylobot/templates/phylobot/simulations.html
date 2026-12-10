@@ -2,7 +2,7 @@
 {% load static %}
 {% block title %}Simulations · PhyloBot{% endblock %}
 {% block content %}
-<script src="{% static 'phylobot/simulations.js' %}" defer></script><script src="{% static 'phylobot/toc.js' %}" defer></script><script src="{% static 'phylobot/sort.js' %}" defer></script>
+<script src="{% static 'phylobot/simulations.js' %}" defer></script><script src="{% static 'phylobot/simulation_model.js' %}" defer></script><script src="{% static 'phylobot/toc.js' %}" defer></script><script src="{% static 'phylobot/sort.js' %}" defer></script>
 <div class="toc-layout">
 <nav class="about-toc page-toc" data-toc aria-label="On this page">
   <p class="about-toc-title">On this page</p>
@@ -82,14 +82,54 @@
   </section>
 
   <section class="step" data-stage="trees" id="sim-model">
-    <h2><span class="step-number">4</span> Substitution Model</h2>
-    <p><label for="{{ form.matrix.id_for_label }}">Matrix</label> {{ form.matrix }}
+    <h2><span class="step-number">4</span> Substitution Model <button type="button" class="help-dot" popovertarget="help-sim-model" aria-label="About the substitution model">?</button><span class="help-popover" popover id="help-sim-model"><strong>The substitution model</strong><span><span><b>Matrix</b>: how readily each amino acid changes into each other one.</span><span><b>Site profiles</b> (C10 to C60): each site draws one of that many sets of amino acid preferences, as real proteins' sites prefer a few residues. The class weights say how often each set is drawn: IQ-TREE's published ones, or given (a job fits its own).</span><span><b>Amino acid frequencies</b>: the matrix's own, or given (+F; beside site profiles, one more class with these frequencies).</span><span><b>Rate variation</b>: some sites change faster than others: invariant sites, a gamma distribution, or FreeRate (categories with their own proportion and rate).</span><span><b>The Job's Fitted Model Settings</b> fills this step with the model the job in step 2 fitted on that tree, every value as IQ-TREE fitted it, so the simulation uses the job's own model.</span></span></span></h2>
+    <p class="sim-fitted">
+      <button type="button" data-fitted-model data-url="{% url 'simulation_fitted_model' %}">The Job's Fitted Model Settings</button>
+      <span class="hint" data-show-when="tree_source=random">Uses a job's tree (step 2).</span>
+      <span class="hint sim-fitted-note" data-fitted-note role="status" aria-live="polite"></span></p>
+    <p class="sim-model-menus">
+      <label for="{{ form.matrix.id_for_label }}">Matrix</label> {{ form.matrix }}
+      <label for="{{ form.profiles.id_for_label }}">{{ form.profiles.label }}</label> {{ form.profiles }}
+      <label for="{{ form.frequencies.id_for_label }}">{{ form.frequencies.label }}</label> {{ form.frequencies }}
       <label for="{{ form.rate.id_for_label }}">Rate variation</label> {{ form.rate }}</p>
+    <p data-show-when="profiles=C10 profiles=C20 profiles=C30 profiles=C40 profiles=C50 profiles=C60">
+      <label for="{{ form.profile_weights.id_for_label }}">{{ form.profile_weights.label }}</label> {{ form.profile_weights }}
+      <span class="hint">given: in the table below</span></p>
     <p data-show-when="rate=G4 rate=I+G4"><label for="{{ form.alpha.id_for_label }}">{{ form.alpha.label }}</label>
       {{ form.alpha }} <span class="hint">smaller = more variation among sites (0.5 is
       typical of proteins)</span></p>
-    <p data-show-when="rate=I+G4"><label for="{{ form.invariant.id_for_label }}">{{ form.invariant.label }}</label>
+    <p data-show-when="rate=I rate=I+G4 rate=I+R"><label for="{{ form.invariant.id_for_label }}">{{ form.invariant.label }}</label>
       {{ form.invariant }}</p>
+    <p data-show-when="rate=R rate=I+R"><label for="{{ form.free_categories.id_for_label }}">{{ form.free_categories.label }}</label>
+      {{ form.free_categories }} <span class="hint">their proportions and rates: in the table below</span></p>
+    {# Every value of the model, by hand (not recommended) or from the job's fit: only the #}
+    {# rows the model above has are shown (data-show-when, data-show-upto: simulations.js). #}
+    <details class="sim-values" id="sim-values">
+      <summary>All the Values <span class="hint">(by hand, not recommended: the job's fitted settings fill them)</span></summary>
+      <div class="sim-values-tables">
+        <table class="results sim-values-table" data-show-when="frequencies=given">
+          <caption>Amino acid frequencies (+F)</caption>
+          <thead><tr><th class="label">Amino acid</th><th>Frequency</th></tr></thead>
+          <tbody>{% for aa, field in model_table.frequencies %}
+            <tr><td class="label">{{ aa }}</td><td>{{ field }}</td></tr>{% endfor %}</tbody>
+        </table>
+        <table class="results sim-values-table" data-show-when="profile_weights=given">
+          <caption>Class weights</caption>
+          <thead><tr><th class="label">Class</th><th>Weight</th></tr></thead>
+          <tbody>{% for k, label, field in model_table.weights %}
+            <tr{% if k == 0 %} data-show-when="frequencies=given"{% else %} data-show-upto="profiles" data-index="{{ k }}"{% endif %}><td class="label">{{ label }}</td><td>{{ field }}</td></tr>{% endfor %}</tbody>
+        </table>
+        <table class="results sim-values-table" data-show-when="rate=R rate=I+R">
+          <caption>FreeRate categories</caption>
+          <thead><tr><th class="label">Category</th><th>Proportion</th><th>Rate</th></tr></thead>
+          <tbody>{% for k, weight, rate in model_table.free %}
+            <tr data-show-upto="free_categories" data-index="{{ k }}"><td class="label">{{ k }}</td><td>{{ weight }}</td><td>{{ rate }}</td></tr>{% endfor %}</tbody>
+        </table>
+      </div>
+      <p class="hint">Frequencies and class weights are scaled to sum to 1. A class weight of
+        0 leaves that class out. With invariant sites, FreeRate's proportions sum to 1 minus
+        theirs, as IQ-TREE reports them.</p>
+    </details>
   </section>
 
   <section class="step" data-stage="alignments" id="sim-indels">

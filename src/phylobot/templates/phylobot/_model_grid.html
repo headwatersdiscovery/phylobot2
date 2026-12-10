@@ -1,7 +1,8 @@
 {% comment %}A model grid: matrices down, rate/frequency variants across; checkboxes named
 `name`, those in `selected` ticked, those in `locked` ticked and fixed (an extension's
 parent's: not posted, kept whatever is sent). Row and column headers tick or untick a
-whole line.{% endcomment %}
+whole line; each group heading ticks or unticks its own block (most jobs want the
+General matrices and none of the others).{% endcomment %}
 <p class="grid-actions">
   <button type="button" class="link" data-grid-all="on">Check all</button> ·
   <button type="button" class="link" data-grid-all="off">Clear all</button>
@@ -19,7 +20,7 @@ whole line.{% endcomment %}
   </thead>
   {% for group in grid %}
     <tbody>
-      <tr class="group"><th colspan="{{ variants|length|add:1 }}">{{ group.group }}</th></tr>
+      <tr class="group"><th colspan="{{ variants|length|add:1 }}">{{ group.group }}<span class="group-actions"><button type="button" class="link" data-group-all="on">Check all</button> · <button type="button" class="link" data-group-all="off">Clear all</button></span></th></tr>
       {% for row in group.rows %}
         <tr>
           <th><button type="button" class="toggle" data-row{% if row.title %} title="{{ row.title }}"{% endif %}>{{ row.matrix }}</button>{% if row.matrix in raxml_missing %}<span class="hint raxml-missing" hidden> not in RAxML-NG</span>{% endif %}</th>

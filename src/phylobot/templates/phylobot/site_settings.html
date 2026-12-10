@@ -91,6 +91,24 @@
   {% include "phylobot/_backdrop.html" with preview=1 %}
   <p class="hint" data-has-backdrop{% if backdrop == "none" %} hidden{% endif %}>Changes show
     in the box above as you make them.</p>
+  <h3>Advanced</h3>
+  <div class="display-dials">
+    <label>“Imported” badge and banner
+      <select data-look data-cookie="phylobot_imported_marks" data-attr="importedMarks">
+        <option value="show"{% if imported_marks == "show" %} selected{% endif %}>Show</option>
+        <option value="hide"{% if imported_marks == "hide" %} selected{% endif %}>Hide in this browser</option>
+      </select>
+    </label>
+    <label><input type="checkbox" data-look data-cookie="phylobot_deleted_jobs" data-attr="deletedJobs"
+        data-on="hide" data-off="show"{% if deleted_jobs == "hide" %} checked{% endif %}>
+      Hide deleted jobs</label>
+  </div>
+  <p class="hint">For screen recordings of a job imported from another machine: hides the
+    badge on My Jobs and the banner on the job's page. Only this browser stops showing
+    them; the job is still recorded as imported.</p>
+  <p class="hint">For screen recordings: hiding deleted jobs leaves the Deleted Jobs table
+    off My Jobs, so the page looks like a fresh start. The records are kept, and My usage
+    still counts their compute.</p>
 </section>
 
 <p><a href="{% url 'work_estimate' %}">Advanced: work estimate →</a>

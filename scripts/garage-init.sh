@@ -20,7 +20,24 @@ for _ in $(seq 60); do
 done
 garage status >/dev/null
 
-if ! garage layout show 2>/dev/null | grep -q "dc1"; then
+# Decide by the layout version, never by a failed read: a `layout show` that errors
+# while the daemon settles once looked like "no layout" and re-applied version 1.
+layout=""
+for _ in $(seq 30); do
+  layout=$(garage layout show 2>/dev/null) && break
+  layout=""
+  sleep 1
+done
+if [ -z "$layout" ]; then
+  echo "Error: garage layout show did not answer; is the garage container healthy?" >&2
+  exit 1
+fi
+version=$(printf '%s\n' "$layout" | sed -n 's/^Current cluster layout version: *\([0-9][0-9]*\).*/\1/p')
+if [ -z "$version" ]; then
+  echo "Error: could not read the layout version from garage layout show" >&2
+  exit 1
+fi
+if [ "$version" -eq 0 ]; then
   node_id=$(garage node id -q | cut -d@ -f1)
   garage layout assign -z dc1 -c 1G "$node_id"
   garage layout apply --version 1

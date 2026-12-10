@@ -24,6 +24,7 @@ from phylobot import (
 )
 from phylobot import codeml as paml  # (SubmitForm has a field named codeml)
 from phylobot import properties as properties_mod  # (SubmitForm has a field named properties)
+from phylobot.executors import as_list
 from phylobot.homologs import filters, remote, sources
 from phylobot.models import Alignment, Job, Limits
 from phylobot.pipeline.validate import (
@@ -232,9 +233,9 @@ class SubmitForm(forms.Form):
     codon_amino_trees = forms.ChoiceField(
         choices=CODON_AMINO_TREES, initial="best", required=False, widget=forms.RadioSelect
     )
-    # PAML codeml (coding DNA, with codon models; owner decisions 2026-10-01): M0, M3,
-    # M7 and M8 ticked, M1a and M2a offered for the positive-selection test; each
-    # alignment's best codon combination by default.
+    # PAML codeml (coding DNA, with codon models; owner decisions 2026-10-01, 2026-12-01):
+    # M0, M1a, M2a, M3, M7 and M8 ticked (both positive-selection tests), free ratios
+    # offered; each alignment's best codon combination by default.
     codeml = forms.BooleanField(required=False, initial=False, label="PAML codeml")
     codeml_models = forms.MultipleChoiceField(
         choices=[(m.key, m.label) for m in paml.SITE_MODELS],
@@ -363,6 +364,8 @@ class SubmitForm(forms.Form):
     # The neural predictors, opt-in (owner, 2026-10-21): they cost minutes to hours where the
     # three above cost seconds, so "Measure properties" alone never runs them. Measured
     # alongside the defaults, over the same draws, when ticked.
+    #: Labels of what "Measure properties" measures, for the hint under its box.
+    default_property_labels = [properties_mod.REGISTRY[k].label for k in properties_mod.DEFAULTS]
     extra_properties = forms.MultipleChoiceField(
         choices=[(p.key, p.label) for p in properties_mod.REGISTRY.values() if not p.default],
         required=False,
@@ -981,6 +984,10 @@ class SubmitForm(forms.Form):
                 params["property_draws"] = (
                     data.get("property_draws") or properties_mod.DEFAULT_DRAWS
                 )
+            else:
+                # Unticked: none, said outright. Left out, the pipeline's own default
+                # (nextflow.config, for `make pipeline`) measured them anyway.
+                params["properties"] = []
             if data.get("codeml_models"):
                 params["codeml_models"] = data["codeml_models"]
                 params["codeml_trees"] = data.get("codeml_trees") or "best"
@@ -1143,11 +1150,11 @@ def initial_from_job(
         "seqtype": params.get("seqtype", "auto") if coding else "auto",
         "genetic_code": params.get("genetic_code", 1),
         "analyses": analyses if coding else "both",
-        "aligners": [a for a in params.get("aligners") or [] if a != "none"],
+        "aligners": [a for a in as_list(params.get("aligners")) if a != "none"],
         "run_trees": stage != "alignments",
         "run_ancestors": stage == "ancestors",
         "tree_builders": [
-            t for t in params.get("tree_builders") or [] if t not in ("none", RECONCILED_TREE)
+            t for t in as_list(params.get("tree_builders")) if t not in ("none", RECONCILED_TREE)
         ],
         "modelfinder": bool(params.get("modelfinder")),
         "fixed_models": bool(params.get("fixed_models")),
@@ -1159,7 +1166,7 @@ def initial_from_job(
         "outgroup": params.get("outgroup") or [],
         # The species are looked up again, so the consent box starts unticked as ever.
         "reconcile": bool(params.get("reconcile") or params.get("reconcile_skipped")),
-        "reconciled_tree": RECONCILED_TREE in (params.get("tree_builders") or []),
+        "reconciled_tree": RECONCILED_TREE in as_list(params.get("tree_builders")),
         "polytomies": params.get("polytomies", GUIDED),
         "gap_methods": params.get("gap_methods") or [],
         "properties": bool(params.get("properties")),
@@ -1312,7 +1319,7 @@ def describe(params: dict[str, Any], alignment_files: int, tree_files: int) -> l
     labels = dict(ALIGNERS) | {
         "muscle": "MUSCLE", "prank": "PRANK", "prank_codon": "PRANK (codon model)",
     }  # fmt: skip
-    aligners = [labels[a] for a in params.get("aligners") or [] if a in labels]
+    aligners = [labels[a] for a in as_list(params.get("aligners")) if a in labels]
     steps = []
     if params.get("seqtype") == "codon":
         code = codons.CODES.get(int(params.get("genetic_code") or 1), codons.STANDARD)
@@ -1368,7 +1375,7 @@ def describe(params: dict[str, Any], alignment_files: int, tree_files: int) -> l
     how = f" ({listing(models)})" if models else ""
     trees = []
     builders = [name for key, name in (("iqtree", "IQ-TREE"), ("raxml", "RAxML-NG"))
-                if key in (params.get("tree_builders") or [])]  # fmt: skip
+                if key in as_list(params.get("tree_builders"))]  # fmt: skip
     if builders:
         trees.append(f"infer trees with {listing(builders)}{how}")
     codon_trees = params.get("codon_trees") or ["search"]
@@ -1395,7 +1402,7 @@ def describe(params: dict[str, Any], alignment_files: int, tree_files: int) -> l
         how = "from the gene trees" if params.get("polytomies") != "arbitrary" else "at random"
         steps.append("reconcile every tree with the species tree (GeneRax: duplications "
                      f"and losses; its unresolved nodes resolved {how})")  # fmt: skip
-        if "generax" in (params.get("tree_builders") or []):
+        if "generax" in as_list(params.get("tree_builders")):
             steps.append("search a reconciled tree with GeneRax for each amino-acid model "
                          "and test every tree source's topology (AU test)")  # fmt: skip
     if stage == "trees":

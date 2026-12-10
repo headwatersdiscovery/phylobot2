@@ -1,0 +1,78 @@
+{# "Accuracy Against Simulated Truth" (truth_views): a job on a simulated replicate, its #}
+{# ancestors scored against the true ones; asked for by the job page once it has loaded. #}
+{# Every control re-asks the section (HTMX, outerHTML on #truth); fold.js keeps it folded. #}
+{% if not truth %}
+<section class="results truth-result" id="truth"><h2>Accuracy Against Simulated Truth</h2>
+  <p class="hint">Not available: the simulation this job ran on is gone (deleted, or not
+    yours), or none of the job's combinations has ancestors to score.</p></section>
+{% else %}{% with t=truth %}
+<section class="results truth-result" id="truth">
+  <h2><button type="button" class="fold-toggle" aria-expanded="true" aria-controls="truth-body">Accuracy Against Simulated Truth</button> <span class="badge simulated">Simulated data</span>
+    <button type="button" class="help-dot" popovertarget="help-truth" aria-label="About accuracy against simulated truth">?</button><span class="help-popover" popover id="help-truth"><strong>Accuracy against simulated truth</strong><span>
+      <span>This job ran on replicate {{ t.seed }} of a simulation, whose true ancestors are known. Each reconstructed ancestor is matched to the true ancestor with the same sequences below it (all but the true root, which an unrooted tree has no node for), and each column to the true one through the sequences' residues.</span>
+      <span><b>Calls</b>: residues scored, every matched ancestor in every column where the true ancestor has a residue (a true gap is a gap error, not a residue call).</span>
+      <span><b>Accuracy</b>: the share of calls, 0 to 1, where the most probable residue (the MAP state) is the true one. <b>Mean PP</b>: its posterior probability, averaged. <b>Gap</b>: Mean PP minus Accuracy; above 0 the posteriors are overconfident.</span>
+      <span><b>ECE</b> (expected calibration error), 0 to 1, lower is better: calls in ten bins by the MAP state's posterior, each bin's accuracy against its mean PP, the differences averaged by the bins' calls.</span>
+      <span><b>Wrong at PP ≥ {{ t.confident }}</b>: calls whose MAP state had a posterior of {{ t.confident }} or more and was wrong.</span>
+      <span><b>AltAll catches</b>: of the wrong calls, the percentage where the true residue had a posterior of {{ t.altall }} or more: an alternative strong enough for AltAll (Eick et al. 2017), or a library sampling such alternatives, to have included.</span>
+      <span>A combination on the <b>true alignment</b> has no alignment error to suffer, so it is the ceiling the others are measured against. One replicate is one draw: a calibration estimate needs several.</span></span></span></h2>
+  <div class="fold-body" id="truth-body">
+  <p class="hint">Replicate {{ t.seed }} of <a href="{% url 'job_detail' t.simulation.id %}">{{ t.simulation.name|default:"(unnamed)" }}</a>:
+    each ancestor of this job against the true one.</p>
+  <table class="results truth-table">
+    <thead><tr><th class="label">Combination</th><th title="Among the combinations of its alignment">BIC rank</th><th>Ancestors</th><th>Calls</th><th>Accuracy</th>
+      <th>Mean PP</th><th title="Mean PP minus accuracy: above 0, overconfident">Gap</th><th>ECE</th><th>Wrong at PP ≥ {{ t.confident }}</th><th title="Wrong calls whose true residue had a posterior of {{ t.altall }} or more">AltAll catches</th><th></th></tr></thead>
+    <tbody>{% for r in t.rows %}{% with s=r.score %}
+      <tr{% if r.combo.key in t.plotted %} class="this"{% endif %}>
+        <td class="label">{{ r.combo.label|default:r.combo.key }}</td>
+        <td>{{ r.combo.rank_bic|default:"–" }}</td>
+        {% if s %}<td>{{ s.nodes }}</td><td>{{ s.calls }}</td><td>{{ s.accuracy|floatformat:3 }}</td><td>{{ s.mean_pp|floatformat:3 }}</td>
+          <td>{% if s.gap >= 0 %}+{% endif %}{{ s.gap|floatformat:3 }}</td><td>{{ s.ece|floatformat:4 }}</td><td>{{ s.confident_wrong }}</td>
+          <td>{% if s.caught == s.caught %}{% widthratio s.caught 1 100 %}%{% else %}–{% endif %}</td>
+          <td class="links">{% if r.combo.key in t.plotted %}<span class="hint">plotted below</span>{% else %}<button type="button" class="link"
+              hx-get="{{ r.url }}" hx-target="#truth" hx-swap="outerHTML">show plot below</button>{% endif %}</td>
+        {% else %}<td colspan="9" class="hint">No ancestor of this combination could be matched to a true one.</td>{% endif %}
+      </tr>{% endwith %}{% endfor %}</tbody>
+  </table>
+  {% if t.more %}<p class="hint">{{ t.more }} more combination{{ t.more|pluralize }} not scored here: each alignment's best by BIC are.</p>{% endif %}
+  {% if t.chart %}{% with c=t.chart %}
+    {# The plotted series: overlay them all, or keep only the first; the plot's key, right #}
+    {# of it, takes any one away (its ×). #}
+    {% if t.all_url or t.keep_one_url %}<p class="truth-plot-controls">
+      {% if t.all_url %}<button type="button" hx-get="{{ t.all_url }}" hx-target="#truth" hx-swap="outerHTML">Plot All Combinations Together</button>{% endif %}
+      {% if t.keep_one_url %}<button type="button" hx-get="{{ t.keep_one_url }}" hx-target="#truth" hx-swap="outerHTML" title="Keep only the first series">Remove All but One</button>{% endif %}
+    </p>{% endif %}
+    {% include "phylobot/_reliability_chart.html" with kind="truth" hint="Calls grouped by the posterior of their most probable residue (bins of 0.1): how often that residue was the true one. On the dashed diagonal, a posterior of 0.8 is right 80% of the time; below it, the posteriors are overconfident." %}
+  {% endwith %}{% endif %}
+
+  {% if t.depth %}{% with d=t.depth %}
+  <h3>By Depth <button type="button" class="help-dot" popovertarget="help-truth-depth" aria-label="About accuracy by depth">?</button><span class="help-popover" popover id="help-truth-depth"><strong>Accuracy by depth</strong><span>
+    <span>An ancestor's <b>depth</b> is its distance to the nearest tip (an extant sequence) along the tree, in substitutions per site: deep ancestors are far from any data, and are expected to be less accurate. The lower plots use its <b>average distance to tips</b> instead: to the tips below it on the outgroup-rooted tree (its height), or, without an outgroup, to every tip.</span>
+    <span>What matters for trusting the posteriors is whether the <b>gap</b> between mean PP and accuracy grows with depth, as the ESR page asks of long pendant branches.</span>
+    <span>The table splits the ancestors into four groups of (nearly) equal number by distance to the nearest tip, nearest first, their calls pooled; each plot's line joins such quarters by its own distance. Shown for the first combination plotted.</span></span></span></h3>
+  <p class="hint">{{ d.label }}.</p>
+  {% if d.quarters %}
+  <table class="results truth-depth">
+    <thead><tr><th class="label">Ancestors</th><th title="Distance to the nearest tip, substitutions per site">Distance to the nearest tip</th><th>Ancestors</th><th>Calls</th><th>Accuracy</th><th>Mean PP</th><th>Gap</th><th>ECE</th><th>Wrong at PP ≥ {{ t.confident }}</th><th>AltAll catches</th></tr></thead>
+    <tbody>{% for q in d.quarters %}
+      <tr><td class="label">{{ q.label }}</td><td>{{ q.low|floatformat:3 }}–{{ q.high|floatformat:3 }}</td><td>{{ q.ancestors }}</td><td>{{ q.calls }}</td>
+        <td>{{ q.accuracy|floatformat:3 }}</td><td>{{ q.mean_pp|floatformat:3 }}</td><td>{% if q.gap >= 0 %}+{% endif %}{{ q.gap|floatformat:3 }}</td><td>{{ q.ece|floatformat:4 }}</td><td>{{ q.confident_wrong }}</td><td>{% if q.caught == q.caught %}{% widthratio q.caught 1 100 %}%{% else %}–{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% else %}<p class="hint">Fewer than {{ d.min_nodes }} ancestors matched: no quarters.</p>{% endif %}
+  {# A 2 x 2 grid: accuracy and gap against the distance to the nearest tip, then the same #}
+  {# against the average distance to tips. #}
+  <div class="truth-depth-grid">
+    {% with a=d.nearest.0 g=d.nearest.1 %}
+    {% if a %}{% include "phylobot/_esr_scatter.html" with c=a kind="truth" title="Accuracy per ancestor, by nearest tip" hint="Each dot is one ancestor: the share of its calls that are right, against its distance to the nearest tip (log scale). The line joins the quarters." %}{% endif %}
+    {% if g %}{% include "phylobot/_esr_scatter.html" with c=g kind="truth" title="Gap per ancestor, by nearest tip" hint="Each dot is one ancestor: its mean PP minus its accuracy, against its distance to the nearest tip (log scale). The line joins the quarters. Above 0, overconfident." %}{% endif %}
+    {% endwith %}
+    {% with a=d.average.0 g=d.average.1 %}
+    {% if a %}{% include "phylobot/_esr_scatter.html" with c=a kind="truth" title="Accuracy per ancestor, by average distance" hint=d.average_hint %}{% endif %}
+    {% if g %}{% include "phylobot/_esr_scatter.html" with c=g kind="truth" title="Gap per ancestor, by average distance" hint=d.average_gap_hint %}{% endif %}
+    {% endwith %}
+  </div>
+  {% endwith %}{% endif %}
+  </div>
+</section>
+{% endwith %}{% endif %}

@@ -19,6 +19,7 @@
         hx-get="{{ panel_url }}" hx-target="#homolog-filters" hx-swap="outerHTML"
         hx-push-url="true" hx-trigger="change, input[target.type=='number'] delay:500ms">
     <div class="choices" hidden>
+      {% if draft %}<input type="hidden" name="draft" value="{{ draft.id }}">{% endif %}
       {% if selection.base != "filters" %}<input type="hidden" name="base" value="{{ selection.base }}">{% endif %}
       {% for id in selection.include_ids %}<input type="hidden" name="include" value="{{ id }}">{% endfor %}
       {% for id in selection.exclude_ids %}<input type="hidden" name="exclude" value="{{ id }}">{% endfor %}
@@ -94,13 +95,14 @@
     </div>
 
     <div class="review-actions">
-      <a class="button primary" href="{{ use_url }}">Use these {{ usable|floatformat:"0g" }} sequences in a new job →</a>
+      <a class="button primary" href="{{ use_url }}">Use these {{ usable|floatformat:"0g" }} sequences in {% if draft %}your draft job{% else %}a new job{% endif %} →</a>
       <span class="downloads">Download FASTA:
         <a href="{{ downloads.selected }}">selected ({{ usable|floatformat:"0g" }})</a> ·
         <a href="{{ downloads.all }}">all hits ({{ search.hits|length|floatformat:"0g" }})</a> ·
         <a href="{{ downloads.raw }}">raw BLAST result (XML)</a></span>
-      <p class="hint">Full-length sequences, not only the aligned part. The job page opens with
-        them in step 2, to review before you submit.{% if no_sequence %} {{ no_sequence }} selected
+      <p class="hint">Full-length sequences, not only the aligned part. New Job opens with
+        them in step 3{% if draft %}, and every other setting as your draft left it{% endif %},
+        to review before you submit.{% if no_sequence %} {{ no_sequence }} selected
         hit{{ no_sequence|pluralize }} had no full-length sequence at the database and
         {{ no_sequence|pluralize:"is,are" }} left out.{% endif %}</p>
     </div>

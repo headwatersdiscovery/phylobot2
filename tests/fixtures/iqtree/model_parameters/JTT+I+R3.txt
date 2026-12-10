@@ -1,0 +1,16 @@
+SUBSTITUTION PROCESS
+--------------------
+
+Model of substitution: JTT+I+R3
+
+State frequencies: (model)
+
+Model of rate heterogeneity: Invar+FreeRate with 3 categories
+Proportion of invariable sites: 0.0470
+Site proportion and rates:  (0.2564,0.1819) (0.5335,0.8171) (0.1631,3.1733)
+
+ Category  Relative_rate  Proportion
+  0         0              0.0470
+  1         0.1819         0.2564
+  2         0.8171         0.5335
+  3         3.1733         0.1631

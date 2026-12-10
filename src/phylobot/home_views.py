@@ -24,7 +24,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
-from phylobot import eta, job_types
+from phylobot import eta, job_types, skins
 from phylobot.models import Alignment, HomologSearch, Job, Library
 
 RECENT_WORK = 6  # jobs and searches listed on the home page
@@ -124,9 +124,12 @@ def _work_context(request: HttpRequest) -> dict[str, Any]:
 
 def home(request: HttpRequest) -> HttpResponse:
     """The home page: ways in, the latest work, and the pages last open."""
-    # The PhyloBot '95 skin's hit counter: the reader's own jobs, deleted ones included.
+    # The PhyloBot '95 skin's hit counter: the reader's own jobs, deleted ones included
+    # unless Settings -> Display -> Advanced hides them in this browser.
     jobs = Job.objects
-    job_count = jobs.for_user(request.user).count() + jobs.deleted_for(request.user).count()
+    job_count = jobs.for_user(request.user).count()
+    if skins.deleted_jobs(request) == "show":
+        job_count += jobs.deleted_for(request.user).count()
     context = {**_work_context(request), "job_count": job_count}
     return render(request, "phylobot/home.html", context)
 

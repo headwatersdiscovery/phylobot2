@@ -1,12 +1,12 @@
 {% extends "phylobot/base.html" %}
-{% load phylobot_extras %}
+{% load phylobot_extras static %}
 {% block title %}Work Estimate · PhyloBot{% endblock %}
 {% block content %}
 <h1>Work Estimate</h1>
 <p>The New Job page estimates how much computing a job asks for, in <strong>work
-  units</strong>. One unit is about one CPU-minute on the reference machine (the
-  developer's laptop). Units mean the same on every PhyloBot installation, so they compare
-  jobs; each server converts them to its own time from the jobs it has run.</p>
+  units</strong>. Units mean the same on every PhyloBot installation, but the time-per-unit
+  varies across installations. As more jobs run, this specific installation will calibrate
+  units to time. The information on this page shows the data behind that estimate.</p>
 
 <section class="step">
   <h2>This Server</h2>
@@ -22,7 +22,68 @@
   <p class="hint">CPU time is each step's running time × its CPUs. When steps run side by
     side and share the processors, each runs slower and counts more CPU time; the
     calibration includes that, as it is learned from this server's own jobs (the last
-    {{ history }} at most, everyone's).</p>
+    {{ history }} at most, everyone's), each estimated with today's costs at its own size.</p>
+  {% if chart %}
+    <h3>Estimated Against Used</h3>
+    <p>Half of these jobs used between <strong>{{ chart.quartiles.0|floatformat:2 }}×</strong>
+      and <strong>{{ chart.quartiles.1|floatformat:2 }}×</strong> the CPU time their estimate
+      gives here; {{ chart.within }} of {{ chart.jobs }} came within {{ within|floatformat:"0" }}×
+      either way.</p>
+    <ul class="viz-legend" aria-label="Job kinds">
+      {% for label, slot in chart.kinds %}<li><span class="viz-swatch s{{ slot }}"></span>{{ label }}</li>{% endfor %}
+    </ul>
+    <div class="work-figure">
+      <figure class="viz">
+        <svg class="viz-svg" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img"
+             aria-label="Each job's estimated work units against the CPU time it used, log scales; the table below has every value">
+          <defs><clipPath id="work-plot"><rect x="{{ chart.left }}" y="{{ chart.top }}"
+            width="{{ chart.plot_width }}" height="{{ chart.plot_height }}"/></clipPath></defs>
+          {% for y, label in chart.yticks %}<line class="viz-grid" x1="{{ chart.left }}" x2="{{ chart.right }}" y1="{{ y }}" y2="{{ y }}"/>
+          <text class="viz-tick" x="{{ chart.tick_x }}" y="{{ y }}" text-anchor="end" dy=".32em">{{ label }}</text>{% endfor %}
+          {% for x, label in chart.xticks %}<line class="viz-grid" x1="{{ x }}" x2="{{ x }}" y1="{{ chart.top }}" y2="{{ chart.bottom }}"/>
+          <text class="viz-tick" x="{{ x }}" y="{{ chart.xlabel_y }}" text-anchor="middle">{{ label }}</text>{% endfor %}
+          <g clip-path="url(#work-plot)">
+            {% for l in chart.lines %}<line class="work-line{% if l.main %} main{% endif %}" x1="{{ l.x1 }}" y1="{{ l.y1 }}" x2="{{ l.x2 }}" y2="{{ l.y2 }}"/>{% endfor %}
+          </g>
+          {% for p in chart.points %}<circle class="viz-fill viz-dot s{{ p.slot }}" cx="{{ p.x }}" cy="{{ p.y }}" r="4.5" tabindex="0"
+            data-tip-value="{{ p.value }}" data-tip-label="{{ p.label }}"/>{% endfor %}
+          <text class="viz-tick" x="{{ chart.right }}" y="{{ chart.caption_y }}" text-anchor="end">Estimated work units →</text>
+          <text class="viz-tick" x="0" y="{{ chart.title_y }}">↑ CPU time used</text>
+        </svg>
+        <figcaption class="hint">One dot per job. On the solid line a job used exactly what
+          its estimate gives here; the dashed lines are {{ within|floatformat:"0" }}× and
+          1/{{ within|floatformat:"0" }}× that.</figcaption>
+      </figure>
+      <figure class="viz">
+        <svg class="viz-svg" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img"
+             aria-label="How many jobs used each multiple of their estimate; the table below has every value">
+          <rect class="work-band" x="{{ chart.band.0 }}" y="{{ chart.top }}" width="{{ chart.band_width }}" height="{{ chart.plot_height }}"/>
+          {% for y, label in chart.hyticks %}<line class="viz-grid" x1="{{ chart.left }}" x2="{{ chart.right }}" y1="{{ y }}" y2="{{ y }}"/>
+          <text class="viz-tick" x="{{ chart.tick_x }}" y="{{ y }}" text-anchor="end" dy=".32em">{{ label }}</text>{% endfor %}
+          {% for x, label in chart.hxticks %}<text class="viz-tick" x="{{ x }}" y="{{ chart.xlabel_y }}" text-anchor="middle">{{ label }}</text>{% endfor %}
+          {% for b in chart.bars %}<rect class="viz-fill s{{ b.slot }}" x="{{ b.x }}" y="{{ b.y }}" width="{{ b.width }}" height="{{ b.height }}" rx="2" tabindex="0"
+            data-tip-value="{{ b.value }}" data-tip-label="{{ b.label }}"/>{% endfor %}
+          <line class="work-line main" x1="{{ chart.one_x }}" x2="{{ chart.one_x }}" y1="{{ chart.top }}" y2="{{ chart.bottom }}"/>
+          <text class="viz-tick" x="{{ chart.right }}" y="{{ chart.caption_y }}" text-anchor="end">CPU time used ÷ expected →</text>
+          <text class="viz-tick" x="0" y="{{ chart.title_y }}">↑ Jobs</text>
+        </svg>
+        <figcaption class="hint">The same jobs by how far each landed from its estimate.
+          The shaded band is 1/{{ within|floatformat:"0" }}× to {{ within|floatformat:"0" }}×;
+          the line is 1×, which the calibration (the median) puts in the middle.</figcaption>
+      </figure>
+    </div>
+    <details class="usage-table">
+      <summary>The figure's numbers</summary>
+      <table class="results">
+        <thead><tr><th class="label">Job</th><th class="label">Kind</th><th>Work units</th><th>CPU time used</th><th>Used ÷ expected</th></tr></thead>
+        <tbody>
+          {% for p in chart.points %}<tr><td class="label">{{ p.name }}</td><td class="label">{{ p.kind }}</td>
+            <td>{{ p.units|floatformat:1 }}</td><td>{{ p.used }}</td><td>{{ p.ratio|floatformat:2 }}</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </details>
+    <div class="viz-tip" id="viz-tip" role="status" hidden></div>
+  {% endif %}
 </section>
 
 <section class="step">
@@ -50,9 +111,11 @@
 <section class="step">
   <h2>Your Recent Jobs</h2>
   {% if rows %}
-    <p class="hint">Estimated at submission, beside the CPU time each job used. A ratio far
-      from 1 (outside {{ outlier|floatformat:"0" }}× either way, flagged) usually means
-      steps ran side by side and slowed each other, or an input unlike the benchmark's.</p>
+    <p class="hint">Estimated with today's costs at each job's size (so a refit of the costs
+      applies to older jobs too), beside the CPU time each job used. A ratio far from 1
+      (outside {{ outlier|floatformat:"0" }}× either way, flagged) usually means a family
+      harder than its size says (FreeRate models with many categories are the usual one),
+      or steps that ran side by side and slowed each other.</p>
     <table class="results">
       <thead><tr><th class="label">Job</th><th>Finished</th><th>Work units</th><th>Expected CPU time</th>
         <th>CPU time used</th><th>Used ÷ expected</th></tr></thead>
@@ -62,7 +125,7 @@
             <td class="label"><a href="{% url 'job_detail' row.job.id %}">{{ row.job.name|default:"(unnamed)" }}</a>
               <span class="hint">{{ row.job.id|stringformat:"s"|slice:":8" }}</span></td>
             <td>{{ row.job.finished_at|date:"Y-m-d H:i" }}</td>
-            <td>{{ row.job.work_units|floatformat:1 }}</td>
+            <td>{{ row.units|floatformat:1 }}</td>
             <td>{{ row.expected|duration }}</td>
             <td>{{ row.job.cpu_seconds|duration }}</td>
             <td>{{ row.ratio|floatformat:2 }}{% if row.outlier %} ⚑{% endif %}</td>
@@ -80,11 +143,13 @@
   <h2>Reference Costs</h2>
   <p>Each step's CPU time at {{ reference.sequences }} sequences of
     {{ reference.length|floatformat:"0" }} residues, and how it grows: for N sequences of
-    mean length L, cost × (N/{{ reference.sequences }})<sup>a</sup> ×
-    (L/{{ reference.length|floatformat:"0" }})<sup>b</sup>.</p>
+    length L, cost × (N/{{ reference.sequences }})<sup>a</sup> ×
+    (L/{{ reference.length|floatformat:"0" }})<sup>b</sup>. L is the mean length for the
+    aligners, which compare every pair of sequences, and the longest sequence for the steps
+    after them, which follow the alignment's width.</p>
   <table class="results">
     <thead><tr><th class="label">Step</th><th class="label">Model</th><th>CPU time</th><th class="label">Per</th><th>a (sequences)</th>
-      <th>b (length)</th></tr></thead>
+      <th>b (length)</th><th class="label">L is</th></tr></thead>
     <tbody>
       {% for row in costs %}
         <tr>
@@ -94,16 +159,20 @@
           <td class="label">{{ row.per }}</td>
           <td>{{ row.cost.a|floatformat:2 }}</td>
           <td>{{ row.cost.b|floatformat:2 }}</td>
+          <td class="label">{% if row.cost.longest %}longest{% elif row.cost.b %}mean{% endif %}</td>
         </tr>
       {% endfor %}
     </tbody>
   </table>
-  <p class="hint">Measured on 2026-09-30: every step
-    timed alone (one at a time) on simulated families (10-80 sequences of 400 residues; 20
+  <p class="hint">The aligners, ModelFinder and the IQ-TREE and RAxML-NG steps were refitted
+    on 2026-11-19 from 75 finished jobs of 7-238 sequences on a Linux workstation, as they
+    ran in the pipeline beside other steps; the models without rate heterogeneity keep their
+    earlier ratio to those with it, for want of jobs. The rest were measured on 2026-09-30:
+    every step timed alone on simulated families (10-80 sequences of 400 residues; 20
     sequences of 200-1600) and real ones (the Ime2 example; the top 20 and 60 UniRef90 hits
-    of the Ime2 search), with amd64 tools under emulation on an Apple laptop. The exponents
-    come from the simulated sweeps, the levels from the real sets (real proteins took
-    1.1-4× as long as simulated ones of the same size). Branch support (SH-aLRT, UFBoot) added no measurable time up to 40 sequences.
-    Steps of a second or less are fixed costs.</p>
+    of the Ime2 search), with amd64 tools under emulation on an Apple laptop. Branch
+    support (SH-aLRT, UFBoot) added no measurable time up to 40 sequences. Steps of a second
+    or less are fixed costs.</p>
 </section>
+<script src="{% static 'phylobot/usage.js' %}" defer></script>
 {% endblock %}

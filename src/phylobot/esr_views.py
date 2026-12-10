@@ -36,6 +36,7 @@ from phylobot import (
     jobs,
     joined,
     manifest,
+    model_menus,
     simulations,
     storage,
     workload,
@@ -103,6 +104,10 @@ class CombinationChoice:
     key: str
     label: str
     model: str  # IQ-TREE's model string
+    aligner: str = ""
+    aligner_label: str = ""
+    model_text: str = ""  # the model menu's words: tree (when several) and model
+    rank: int | None = None  # BIC rank within its alignment (`rank_bic`), None unfitted
 
     @property
     def text(self) -> str:
@@ -114,18 +119,25 @@ class CombinationChoice:
 def combination_choices(job: Job) -> list[CombinationChoice]:
     """A finished job's combinations ESR can run on: amino-acid, with a model whose
     parameters can be fixed, and the three files published (an extension's through
-    `joined`)."""
+    `joined`). In the viewers' order (each alignment together)."""
     files = joined.results(job)
     if "summary.json" not in files.keys:
         return []
+    combos = model_menus.ordered(files.summary)
     out = []
-    for combo in files.summary.get("combinations", []):
+    for combo in combos:
         key = combo.get("key", "")
         model = str((combo.get("fit") or {}).get("model") or "")
         if combo.get("data", "amino") != "amino" or not esr.supported(model):
             continue
         if all(f"{key}/{name}" in files.keys for name in COMBINATION_FILES):
-            out.append(CombinationChoice(key, combo.get("label", key), model))
+            d = model_menus.describe(combo, combos)
+            out.append(
+                CombinationChoice(
+                    key, combo.get("label", key), model, d.aligner, d.aligner_label,
+                    d.model_text, d.rank,
+                )
+            )  # fmt: skip
     return out
 
 
@@ -194,7 +206,7 @@ class ESRForm(forms.Form):
             "settings.json": (json.dumps(settings, indent=2) + "\n").encode(),
         }
         length = len(next(iter(alignment.values())))
-        self.size = workload.Size(len(alignment), length)
+        self.size = workload.Size(len(alignment), length, length)  # its width, as is
         self.plan = source | {
             "model": model, "levels": levels, "tips": len(tips), "tip_choice": data["tips"],
             "fit_lengths": fit_lengths, "sequences": len(alignment), "columns": length,
@@ -322,15 +334,14 @@ def esr_page(request: HttpRequest) -> HttpResponse:
         form = ESRForm(initial=initial, owner=owner, limits=limits)
     chosen = _chosen_job(owner, str(form["job"].value() or ""))
     choices = combination_choices(chosen) if chosen else []
-    combination = str(form["combination"].value() or "")
-    if choices and combination not in {c.key for c in choices}:
-        combination = choices[0].key
+    asked = request.POST.get(ALIGNER_PARAM, "") if request.method == "POST" else ""
     context = {
         "form": form,
         "has_jobs": simulations.jobs_with_trees(owner).exists(),
         "chosen_job": chosen,
         "combination_choices": choices,
-        "combination": combination,
+        "menus": model_menus.menus(choices, str(form["combination"].value() or ""), asked),
+        "aligner_param": ALIGNER_PARAM,
         "level_help": LEVEL_HELP,
         "limits": limits,
         "esr_jobs": Job.objects.for_user(owner).filter(params__esr=True)[:100],
@@ -344,15 +355,23 @@ def _chosen_job(owner: User, value: str) -> Job | None:
     return Job.objects.for_user(owner).filter(id=value, status=Job.Status.SUCCEEDED).first()
 
 
+# The alignment menu's name: only steers the model menu (the form posts `combination`).
+ALIGNER_PARAM = "esr_aligner"
+
+
 @require_GET
 def combination_options(request: HttpRequest) -> HttpResponse:
-    """The combination menu for the chosen job (HTMX, as the job changes)."""
+    """Step 2's alignment and model menus for the chosen job (HTMX, as the job or the
+    alignment changes): a new alignment starts on its best-fitting model."""
     job = _chosen_job(current_user(request), request.GET.get("job", ""))
     choices = combination_choices(job) if job else []
     combination = request.GET.get("combination", "")
-    if combination not in {c.key for c in choices}:
-        combination = choices[0].key if choices else ""
-    context = {"combination_choices": choices, "combination": combination, "chosen_job": job}
+    context = {
+        "combination_choices": choices,
+        "menus": model_menus.menus(choices, combination, request.GET.get(ALIGNER_PARAM, "")),
+        "aligner_param": ALIGNER_PARAM,
+        "chosen_job": job,
+    }
     return render(request, "phylobot/_esr_combination_options.html", context)
 
 
@@ -384,10 +403,19 @@ class Series:
     slot: int
     points: list[Point]
     legend_y: float = 0.0  # its key, drawn inside the figure so downloads keep it
+    label: str = ""  # its name in the figure; the level's ("E0") when empty
+    dash: str = ""  # its line's stroke-dasharray ("" solid)
+    hue: str = ""  # its colour when not a level's (reliability's overlaid series)
+    key: str = ""  # what it plots, for the page's controls (a combination)
+    remove: str = ""  # the address that plots the others without it ("" none: no ×)
+
+    @property
+    def name(self) -> str:
+        return self.label or self.level.upper()
 
     @property
     def colour(self) -> str:
-        return COLOURS[self.slot]
+        return self.hue or COLOURS[self.slot]
 
     @property
     def path(self) -> str:
@@ -405,10 +433,12 @@ class Chart:
     bottom_edge: int = CHART_H - BOTTOM
     series: list[Series] = field(default_factory=list)
     ticks: list[dict[str, Any]] = field(default_factory=list)
+    legend_below: bool = False  # many series: their key under the plot, the figure taller
+    legend_side: bool = False  # the key right of the plot, a row per series (the figure wider)
 
     @property
     def legend_x(self) -> int:
-        return self.left + 12
+        return self.right_edge + 22 if self.legend_side else self.left + 12
 
     @property
     def x_middle(self) -> float:
@@ -419,14 +449,38 @@ class Chart:
         return (self.top + self.bottom_edge) / 2
 
     @property
+    def axis_label_y(self) -> int:
+        """The x axis's title, under the plot (not under a key below it)."""
+        return CHART_H - 4
+
+    @property
     def diagonal(self) -> str:
         return f"M{self.left},{self.bottom_edge} L{self.right_edge},{self.top}"
 
 
-def chart(levels: dict[str, Any]) -> Chart:
-    """Observed accuracy against the ML residue's posterior, a point per non-empty bin
-    (at the bin's mean posterior), one series per level; the diagonal is perfect
-    calibration."""
+# Overlaid series (`reliability`): the --viz slots' light values (dark.css remaps each),
+# then the same colours dashed, dotted, dash-dotted.
+OVERLAY_COLOURS = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#7d3c98",
+                   "#00897b", "#9a1c2e")  # fmt: skip
+OVERLAY_DASHES = ("", "7 4", "2 3", "9 3 2 3")
+LEGEND_ROW = 18  # px per series in a key under the plot
+LEGEND_INSIDE = 2  # series up to this many: the key inside the plot, as the ESR page's
+LEGEND_SIDE_W = 340  # px of key right of the plot (`reliability(side=True)`)
+LEGEND_SIDE_ROW = 20
+
+
+def overlay_style(index: int) -> tuple[str, str]:
+    """The colour and dash of the index-th overlaid series."""
+    n = len(OVERLAY_COLOURS)
+    return OVERLAY_COLOURS[index % n], OVERLAY_DASHES[(index // n) % len(OVERLAY_DASHES)]
+
+
+def reliability(series: list[tuple[str, str, list[dict[str, Any]]]], side: bool = False) -> Chart:
+    """Observed accuracy against the ML residue's posterior: (key, label, bins) per series,
+    a point per non-empty bin (at its mean posterior), each series its own colour and line
+    style; the diagonal is perfect calibration. Past LEGEND_INSIDE series, the key goes
+    under the plot (the figure grows), so a download keeps it; with `side`, to the right
+    of the plot, a row per series, whatever their number."""
     out = Chart()
     w, h = out.right_edge - out.left, out.bottom_edge - out.top
 
@@ -439,9 +493,14 @@ def chart(levels: dict[str, Any]) -> Chart:
     out.ticks = [
         {"value": f"{t / 10:.1f}", "x": x(t / 10), "y": y(t / 10)} for t in range(0, 11, 2)
     ]
-    for level, slot in SERIES.items():
-        if level not in levels:
-            continue
+    out.legend_side = side and len(series) > 1
+    out.legend_below = not out.legend_side and len(series) > LEGEND_INSIDE
+    if out.legend_below:
+        out.height = CHART_H + 10 + LEGEND_ROW * len(series)
+    if out.legend_side:
+        out.width = CHART_W + LEGEND_SIDE_W
+        out.height = max(CHART_H, out.top + 12 + LEGEND_SIDE_ROW * len(series) + 6)
+    for i, (key, label, bins) in enumerate(series):
         points = [
             Point(
                 x(b["pp"]),
@@ -452,10 +511,25 @@ def chart(levels: dict[str, Any]) -> Chart:
                 b["low"],
                 b["high"],
             )  # fmt: skip
-            for b in levels[level]["bins"]
+            for b in bins
             if b["sites"]
         ]
-        out.series.append(Series(level, slot, points, out.top + 12 + 20 * len(out.series)))
+        colour, dash = overlay_style(i)
+        legend_y = (
+            CHART_H + 10 + LEGEND_ROW * i + 9
+            if out.legend_below
+            else out.top + 12 + (LEGEND_SIDE_ROW if out.legend_side else 20) * i
+        )
+        out.series.append(Series("", 0, points, legend_y, label, dash, colour, key))
+    return out
+
+
+def chart(levels: dict[str, Any]) -> Chart:
+    """The ESR page's reliability diagram: one series per level, in the levels' colours."""
+    out = reliability([(lvl, lvl.upper(), levels[lvl]["bins"]) for lvl in SERIES if lvl in levels])
+    for s, level in zip(out.series, [lvl for lvl in SERIES if lvl in levels], strict=True):
+        s.level, s.slot, s.hue, s.dash = level, SERIES[level], "", ""
+        s.label = ""
     return out
 
 

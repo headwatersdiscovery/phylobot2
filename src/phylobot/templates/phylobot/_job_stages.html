@@ -2,7 +2,8 @@
 <figure class="stage-graph" data-scheme="simple">
   <div class="stage-graph-head">
     <figcaption class="hint">Each box is a pipeline step: time taken and finish time
-      ({% now "T" %}). Hover a box for its tasks.</figcaption>
+      ({% now "T" %}). Hover a box for its tasks, or click it to keep the list
+      open.</figcaption>
     <label class="stage-scheme">Colours
       <select data-stage-scheme>
         <option value="simple">Simple</option>
@@ -19,7 +20,10 @@
       <path d="{{ link.path }}" class="{{ link.state }}" marker-end="url(#stage-arrow)"/>{% endfor %}
     </g>
     {% for s in g.stages %}
-    <g class="stage {{ s.status|slugify }}" data-group="{{ s.group }}" transform="translate({{ s.x }},{{ s.y }})">
+    {% comment %}tabindex/role: the box is clickable (its task list pins open, in
+    job_detail.html), so it must be reachable by keyboard too.{% endcomment %}
+    <g class="stage {{ s.status|slugify }}" data-group="{{ s.group }}" data-stage="{{ s.name }}"
+       tabindex="0" role="button" transform="translate({{ s.x }},{{ s.y }})">
       <title>{{ s.tooltip }}{% if s.started %}
 Started {{ s.started|date:"Y-m-d H:i:s T" }}{% endif %}{% if s.completed %}
 Finished {{ s.completed|date:"Y-m-d H:i:s T" }}{% endif %}{% if s.elapsed is not None %}
@@ -33,4 +37,17 @@ Finished {{ s.completed|date:"Y-m-d H:i:s T" }}{% endif %}{% if s.elapsed is not
     </g>
     {% endfor %}
   </svg>
+  {% comment %}Filled from the clicked box's own SVG tooltip (job_detail.html), so a
+  step's task list costs the page nothing extra and stays right through the refresh.
+  Django's {# #} is single-line only: a multi-line one is emitted verbatim, and this text
+  once held a literal title tag, which the parser made real and which then swallowed the
+  rest of the page.{% endcomment %}
+  <div class="stage-tasks" data-stage-tasks hidden>
+    <div class="stage-tasks-head">
+      <strong data-stage-tasks-title></strong>
+      <button type="button" class="link" data-stage-tasks-close aria-label="Close the task list">✕</button>
+    </div>
+    <ol data-stage-tasks-list></ol>
+    <p class="stage-tasks-meta" data-stage-tasks-meta hidden></p>
+  </div>
 </figure>

@@ -165,9 +165,152 @@ def test_an_uploaded_structure_is_checked_then_painted_with_an_ancestor(
     html = client.get(f"/jobs/{job.id}/structure/", {"to": "<nope>"}).content.decode()
     assert data_of(html)["scheme"] == "pp" and "<nope>" not in html
 
+    # a panel as a ZIP for PyMOL and ChimeraX, from the page's own address
+    page = client.get(f"/jobs/{job.id}/structure/", {"node": "Node1", "to": "Node2"})
+    html = page.content.decode()
+    link = re.search(r'href="(/jobs/[^"]+/structure/export/\?[^"]+)"', html)
+    assert link, "the page offers no download for PyMOL"
+    exported = client.get(link.group(1).replace("&amp;", "&"))
+    assert exported["Content-Type"] == "application/zip"
+    assert exported["Content-Disposition"] == 'attachment; filename="phylobot-Anc_model-Node1.zip"'
+    archive = zipfile.ZipFile(io.BytesIO(exported.content))
+    assert sorted(archive.namelist()) == ["README.txt", "phylobot.cxc", "phylobot.defattr",
+                                          "phylobot.pml", "sites.tsv", "structure.pdb"]  # fmt: skip
+    assert archive.read("structure.pdb") == STRUCTURE
+    pml = archive.read("phylobot.pml").decode()
+    assert "select pb_changes, pb_changes or (pb and ((chain A and resi 13+22)))" in pml
+    assert 'label pb and chain A and resi 13 and name CA, "I6L"' in pml
+    assert "select pb_unmapped, pb_unmapped or (pb and ((chain B and resi 10-19)))" in pml
+    assert "name pb_changes /A:13,22" in archive.read("phylobot.cxc").decode()
+    rows = archive.read("sites.tsv").decode().splitlines()
+    assert rows[0].startswith("chain\tresidue\tname\tcolumn\tNode1\tNode1 pp\tNode2\tNode2 pp")
+    assert rows[4].split("\t")[:9] == ["A", "13", "ILE", "6", "I", "0.8000", "L", "0.8000", "I6L"]
+    assert len(rows) == 27
+    missing = client.get(f"/jobs/{job.id}/structure/export/", {"panel": "3"})
+    assert missing.status_code == 404
+
     dropped = client.post(f"/jobs/{job.id}/structure/{structure.id}/drop/")
     assert dropped.status_code == 302 and not Structure.objects.exists()
     assert not any("structures/" in key for key in fake_storage.objects)
+
+
+def full_atom_structure(sequence: str, start: int, heme_near: int) -> bytes:
+    """A chain with backbone atoms and a CB per residue (so burial can be measured), and a
+    heme's iron 3 Å from residue `heme_near`'s CB."""
+    from tests.test_structures import ONE_TO_THREE, helix
+
+    lines: list[str] = []
+    for i, aa in enumerate(sequence):
+        x, y, z = helix(i)
+        for name, element, (dx, dy, dz) in (
+            ("N", "N", (-0.9, 0.6, -0.5)), ("CA", "C", (0, 0, 0)), ("C", "C", (0.9, 0.6, 0.5)),
+            ("O", "O", (1.0, 1.8, 0.6)), ("CB", "C", (x * 0.6, y * 0.6, 0.0)),
+        ):  # fmt: skip
+            px, py, pz = x + dx, y + dy, z + dz
+            lines.append(
+                f"ATOM  {len(lines) + 1:5d} {name:<4} {ONE_TO_THREE[aa]:>3} A{start + i:4d}    "
+                f"{px:8.3f}{py:8.3f}{pz:8.3f}  1.00 20.00           {element}"
+            )
+    x, y, z = helix(heme_near)
+    fe = (x * 1.6 + 3.0 * x / 2.3, y * 1.6 + 3.0 * y / 2.3, z)
+    lines.append(
+        f"HETATM 9000 FE   HEM A 900    {fe[0]:8.3f}{fe[1]:8.3f}{fe[2]:8.3f}  1.00 20.00"
+        "          FE"
+    )
+    return ("\n".join(lines) + "\nEND\n").encode()
+
+
+def test_where_the_sites_fall(client: Client, fake_storage: FakeStorage) -> None:
+    job = structure_job(fake_storage)
+    # a_P12931's residues 3-18 again, all atoms this time; the heme by residue 13 (I6L's)
+    upload(client, job, ("full.pdb", full_atom_structure("TAYIAKQRQISFVKSH", 10, heme_near=3)))
+    html = client.get(
+        f"/jobs/{job.id}/structure/", {"node": "Node1", "to": "Node2"}
+    ).content.decode()
+    assert 'id="summary"' in html and "Summary of Sites on Structure</h2>" in html
+    assert html.index('id="strip"') < html.index('id="summary"') < html.index('id="uncertain"')
+    assert "Ligands: HEM A900." in html and "Within 5 Å of HEM" in html
+    assert 'class="structure-composition"' in html and "All residues <tspan" in html
+    tally = html[html.index('class="hits structure-tally"') : html.index('id="uncertain"')]
+    assert 'Changes <span class="hint">(2)</span>' in tally
+    # the change at A:13 is beside the heme: it says so in the changes table and the tooltip
+    assert re.search(
+        r"A ILE 13 <span class=\"hint structure-place\">\w+ · HEM \d\.\d Å</span>", html
+    )
+    data = data_of(html)
+    assert "Å from HEM A900" in data["panels"][0]["tips"][3]
+    # the download carries it too
+    exported = client.get(
+        f"/jobs/{job.id}/structure/export/", {"node": "Node1", "to": "Node2", "panel": "0"}
+    )
+    archive = zipfile.ZipFile(io.BytesIO(exported.content))
+    rows = archive.read("sites.tsv").decode().splitlines()
+    heads = rows[0].split("\t")
+    assert heads[-4:] == ["region", "rsa", "nearest ligand", "distance"]
+    near = dict(zip(heads, rows[4].split("\t"), strict=True))
+    assert near["nearest ligand"] == "HEM A900" and float(near["distance"]) < 5
+    assert "pb_near_ligand" in near["selections"]
+    assert (
+        "select pb_near_ligand, pb_near_ligand or (pb and ((chain A and resi"
+        in archive.read("phylobot.pml").decode()
+    )
+    # posteriors here are 0.8 everywhere: nothing is doubtful, but every site is plotted
+    assert 'id="uncertain"' in html and "Uncertain Sites That Matter</h2>" in html
+    assert html.count('class="structure-doubt-dot"') == 16
+    doubtful = html[html.index('id="uncertain"') : html.index('id="structures"')]
+    assert "None of Node1's uncertain sites is buried" in doubtful
+    # the strip has the structure's rows: secondary structure (from the C-alphas here: the
+    # file says nothing) and where each residue sits
+    assert "Helix / strand*</span>" in html and 'class="sx-ss sx-ss-H"' in html
+    assert 'class="sx-where sx-near"' in html
+    # every other state is 0.01 likely here: no tiles of other states
+    assert "sx-other-name" not in html
+    # the strip downloads as an SVG drawn on the server, wrapped into lines (PNG from it)
+    assert f"/jobs/{job.id}/structure/sequence.svg?" in html and 'data-svg-src="' in html
+    figure = client.get(
+        f"/jobs/{job.id}/structure/sequence.svg",
+        {"node": "Node1", "to": "Node2", "panel": "0", "download": "1"},
+    )
+    assert figure["Content-Type"].startswith("image/svg+xml")
+    assert figure["Content-Disposition"].endswith('-sequence.svg"')
+    svg = figure.content.decode()
+    assert svg.startswith("<svg") and "Helix / strand*" in svg and "Near a ligand" in svg
+    assert ">Node1</text>" in svg and ">Node2</text>" in svg
+    assert (
+        client.get(
+            f"/jobs/{job.id}/structure/sequence.svg", {"node": "Node1", "panel": "5"}
+        ).status_code
+        == 404
+    )
+    # the uncertain sites' table downloads too (empty here: nothing is uncertain)
+    table = client.get(
+        f"/jobs/{job.id}/structure/uncertain.csv", {"node": "Node1", "to": "Node2", "panel": "0"}
+    )
+    assert table.content.decode().startswith("column,chain,number,structure_residue,where")
+    workbook = client.get(
+        f"/jobs/{job.id}/structure/uncertain.xlsx", {"node": "Node1", "panel": "0"}
+    )
+    assert workbook.content[:2] == b"PK"
+    assert (
+        client.get(f"/jobs/{job.id}/structure/uncertain.txt", {"node": "Node1"}).status_code == 404
+    )
+    # the alignment viewer offers the same as tracks
+    viewer = client.get(
+        f"/jobs/{job.id}/alignment/",
+        {"aligner": "mafft", "tracks_set": "1", "track": ["structure_ss", "structure_burial"]},
+    ).content.decode()
+    found = re.search(r'<script id="aln-data" type="application/json">(.*?)</script>', viewer)
+    assert found
+    tracks = {t["key"]: t for t in json.loads(found.group(1))["tracks"]}
+    ss, burial = tracks["structure_ss"], tracks["structure_burial"]
+    assert ss["label"] == "Secondary structure (full chain A)" and ss["textOnly"]
+    assert len(ss["text"]) == len(ALIGNMENT["a_P12931"]) and ss["text"][:3] == "  H"
+    assert burial["series"][0]["values"][0] is None and burial["series"][0]["values"][2] is not None
+    # a C-alpha trace cannot be measured, and says so
+    upload(client, job, ("trace.pdb", STRUCTURE))
+    trace = Structure.objects.get(label="trace")
+    html = client.get(f"/jobs/{job.id}/structure/", {"ps": str(trace.id)}).content.decode()
+    assert "too few atoms per residue (a trace)" in html
 
 
 def test_sequences_and_structures_are_mixed_on_panels(
@@ -329,3 +472,52 @@ def test_finding_structures_by_name(
     assert '<input type="checkbox" name="pick" value="rcsb:2SRC"' in html
     assert '<input type="checkbox" name="pick" value="alphafold:P12931">' in html
     assert html.count("data-structure-attach") == 1
+
+
+def test_other_states_tiles() -> None:
+    from phylobot.structure_views import Shown, alternative_tiles
+
+    others = [(), (("R", 0.3), ("Q", 0.12))]
+    shown = Shown("a", "Node1", "Node1", "KK", [0.9, 0.5], False, [("", 0.0), ("R", 0.3)], others)
+    assert alternative_tiles(shown, 0, "coolwarm") == []
+    tiles = [t for t in alternative_tiles(shown, 1, "coolwarm") if t]
+    assert [t["state"] for t in tiles] == ["R", "Q"] and tiles[0]["tip"] == "R 0.30"
+    assert tiles[0]["style"].startswith("background: #")
+    assert alternative_tiles(shown, None, "coolwarm") == []
+
+
+def test_selection_on_the_structure(client: Client, fake_storage: FakeStorage) -> None:
+    """codeml's site models on the page's alignment: a colour scheme by mean dN/dS, and a
+    row of the sites under positive selection in the summary."""
+    job = structure_job(fake_storage)
+    upload(client, job, ("full.pdb", full_atom_structure("TAYIAKQRQISFVKSH", 10, heme_near=3)))
+    folder = f"jobs/{job.id}/results/{KEY}/codeml/"
+    sites = "model\tsite\tresidue\tmethod\tmean_omega\tp_positive\n" + "".join(
+        f"M8\t{c}\tX\tBEB\t{3.1 if c in (5, 13) else 0.1}\t{0.99 if c in (5, 13) else 0.01}\n"
+        for c in range(1, 23)
+    )
+    for name, text in {
+        "codeml.tsv": "model\tlog_likelihood\n",
+        "selection.tsv": "test\tstatistic\tdf\tp_value\tp_mixture\nM7 vs M8\t30\t2\t3e-7\t\n",
+        "sites.tsv": sites,
+    }.items():
+        fake_storage.objects[folder + name] = text.encode()
+    query = {"node": "Node1", "scheme": "selection"}
+    html = client.get(f"/jobs/{job.id}/structure/", query).content.decode()
+    assert '<option value="selection" selected>' in html
+    assert "Mean dN/dS per site (M8)" in html and "Above 2: positive selection" in html
+    colours = data_of(html)["panels"][0]["colours"]
+    # columns 5 and 13 are chain A's residues 12 and 20 (a_P12931's 5th and 13th)
+    assert colours[2] == colours[10] == "#b2182b" and colours[0] == "#2166ac"
+    summary = html[html.index('id="summary"') : html.index('id="uncertain"')]
+    assert "Positive selection (M8, P &gt; 0.95)" in summary
+    # A test that is not significant says so on the row.
+    fake_storage.objects[folder + "selection.tsv"] = (
+        b"test\tstatistic\tdf\tp_value\tp_mixture\nM7 vs M8\t1\t2\t0.6\t\n"
+    )
+    html = client.get(f"/jobs/{job.id}/structure/", query).content.decode()
+    assert "Positive selection (M8, P &gt; 0.95; test n.s.)" in html
+    # A protein job without codeml offers neither.
+    del fake_storage.objects[folder + "codeml.tsv"]
+    html = client.get(f"/jobs/{job.id}/structure/", query).content.decode()
+    assert 'value="selection"' not in html and "Positive selection (" not in html

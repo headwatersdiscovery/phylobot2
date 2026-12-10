@@ -52,6 +52,8 @@ table.grid { border-collapse: collapse; font-size: 13px; }
 table.grid th, table.grid td { border: 1px solid var(--line); padding: 2px 6px; text-align: center; }
 table.grid tbody th { text-align: left; }
 table.grid tr.group th { background: #f4f6f9; text-align: left; font-weight: 600; }
+/* Check all / Clear all for one matrix group, beside its heading. */
+table.grid tr.group .group-actions { margin-left: .75rem; font-weight: 400; }
 button.toggle { background: none; border: 0; cursor: pointer; font: inherit; color: var(--accent); padding: 0; }
 .preview { background: #f4f6f9; padding: .5rem 1rem; border-radius: 4px; }
 table.jobs { border-collapse: collapse; width: 100%; }
@@ -354,7 +356,8 @@ button.fold-toggle[aria-expanded="false"]::before { content: "\25B8"; }
   text-decoration: none; }
 .download-links li a:hover { border-color: var(--accent); }
 .download-links .download-help { display: flex; align-items: center; }
-.help-popover.downloads-help:popover-open { max-width: 38rem; max-height: 80vh; overflow: auto; }
+.help-popover.downloads-help:popover-open,
+.help-popover.esr-lengths-help:popover-open { max-width: 38rem; max-height: 80vh; overflow: auto; }
 .altall label.altall-label { flex-wrap: wrap; gap: .2rem .5rem; }
 .altall-label > span:first-child { display: flex; align-items: center; gap: .4rem; white-space: nowrap; flex: 1 0 100%; }
 .downloads-table { border-collapse: collapse; width: 100%; margin: .25rem 0 .75rem; font-size: .9rem; }
@@ -471,6 +474,8 @@ td.tile.external { background: var(--bg); border: 1px solid var(--line); color: 
 .property-panel > summary { font-weight: 600; cursor: pointer; }
 .property-note, .property-caveat { font-size: .85rem; color: var(--muted); max-width: 58rem; }
 .property-caveat { margin-top: .25rem; }
+/* "Caption:" before a figure's note, so it reads as a caption and not as body text. */
+.caption-label { font-weight: 600; color: var(--fg); }
 .property-legend { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; align-items: center; font-size: .8rem; color: var(--muted); margin: .4rem 0 0; }
 .property-legend .key { display: inline-flex; align-items: center; gap: .35rem; }
 .property-list { list-style: none; padding: 0; margin: .6rem 0 0; display: flex; flex-wrap: wrap; gap: .9rem 2rem; }
@@ -822,6 +827,17 @@ tr.choice-excluded td { background: #fbeeee; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .from-homologs { border-left: 4px solid var(--accent); background: #f3f7fd; padding: .5rem .9rem; margin: .5rem 0 1rem; }
 .from-homologs p { margin: .3rem 0; }
+/* New Job's Find Homologs step: one button and a line, so a thin step (phylobot.drafts). */
+.step-thin .fold-body > p { margin: .35rem 0; }
+.homolog-start { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.homolog-start .hint { flex: 1 1 22rem; }
+.optional-tag { font-size: .7em; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: .05rem .5rem;
+  vertical-align: middle; margin-left: .3rem; }
+/* My Jobs' Drafts: unsubmitted New Job forms. */
+.drafts-section table { width: 100%; }
+.drafts-section td.row-actions { white-space: nowrap; text-align: right; }
+.drafts-section td.row-actions form { display: inline; }
 /* A search's title (rename in place) and the saved examples' lock. */
 .title-view { display: flex; align-items: center; gap: .5rem; }
 .title-view h1 { margin: 0; }
@@ -863,6 +879,37 @@ details.stages summary progress { width: 9rem; height: .55rem; margin: 0 .2rem; 
 .stage-graph .links path.done { stroke: #9fb0c6; }
 .stage-graph .links path.flowing { stroke: #2457a6; stroke-dasharray: 4 3; animation: stage-flow 1s linear infinite; }
 .stage .box { fill: #fff; stroke: #d3d9e2; stroke-width: 1; }
+/* A step's task list, pinned by clicking its box (job_detail.html). The graph can be a
+   few hundred tasks deep, so the panel scrolls rather than growing the page. */
+.stage[data-stage] { cursor: pointer; }
+.stage[data-stage]:focus-visible .box { stroke: var(--accent); stroke-width: 2; }
+.stage.pinned .box { stroke: var(--accent); stroke-width: 2; }
+/* Fixed, not absolute: .stage-graph scrolls sideways (overflow-x: auto), which would
+   clip a panel inside it and drag it along as the graph scrolls. */
+.stage-tasks { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 20; width: min(30rem, calc(100vw - 2.5rem));
+  max-height: min(60vh, 32rem); overflow: auto; overscroll-behavior: contain; padding: .6rem .8rem;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg);
+  box-shadow: 0 8px 28px rgba(20, 30, 50, .18); font-size: .85rem; }
+.stage-tasks-head { display: flex; gap: 1rem; align-items: baseline; justify-content: space-between;
+  position: sticky; top: -.6rem; margin: -.6rem -.8rem .4rem; padding: .6rem .8rem .35rem;
+  background: var(--bg); border-bottom: 1px solid var(--line); }
+.stage-tasks ol { margin: 0; padding-left: 1.4rem; }
+.stage-tasks li { margin: .15rem 0; font-variant-numeric: tabular-nums; }
+/* A glyph per task (job_detail.html's TASK_MARKS), so the list can be skimmed. The
+   colours are tokens: dark.css relights them. */
+.stage-tasks { --task-done: #2457a6; --task-running: #c8860d; --task-failed: #c0392b;
+  --task-waiting: #aab3bf; }
+.stage-tasks .task-mark { display: inline-block; width: 1.15em; margin-right: .3rem;
+  font-weight: 700; text-align: center; }
+.stage-tasks li[data-task="done"] .task-mark { color: var(--task-done); }
+.stage-tasks li[data-task="running"] .task-mark { color: var(--task-running); }
+.stage-tasks li[data-task="failed"] .task-mark { color: var(--task-failed); }
+.stage-tasks li[data-task="waiting"] .task-mark { color: var(--task-waiting); }
+.stage-tasks li[data-task="running"] { font-weight: 600; }
+.stage-tasks li[data-task="waiting"] { color: var(--muted); }
+.stage-tasks-meta { margin: .5rem 0 0; padding-top: .35rem; border-top: 1px solid var(--line);
+  color: var(--muted); font-size: .8rem; }
+.stage-tasks [data-stage-tasks-close] { font-size: 1rem; line-height: 1; }
 .stage .name { font-size: 11.5px; font-weight: 600; fill: var(--fg); }
 .stage .state { font-size: 10.5px; fill: var(--muted); }
 .stage .time { font-size: 10px; fill: #7a8391; font-variant-numeric: tabular-nums; }
@@ -1004,6 +1051,7 @@ a.button { display: inline-block; padding: .4rem 1rem; margin-right: .75rem; bor
 .home-starts a { display: block; height: 100%; padding: .65rem .85rem .75rem; border: 1px solid var(--line); border-radius: 6px;
                  color: var(--fg); text-decoration: none; }
 .home-starts a:hover, .home-starts a:focus-visible { border-color: var(--accent); }
+.home-starts .start-icon { display: block; margin-bottom: .45rem; color: var(--accent); }
 .home-starts a b { display: block; margin-bottom: .2rem; color: var(--accent); font-weight: 600; }
 .home-starts a span { display: block; font-size: .88rem; line-height: 1.4; color: var(--muted); }
 /* A phone: each remembered page's kind sits above its name rather than squeezing it. */
@@ -1086,6 +1134,7 @@ a.button { display: inline-block; padding: .4rem 1rem; margin-right: .75rem; bor
 /* Settings -> Display: the same backdrop in a box, so the dials can be seen while set. */
 .display-dials { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; margin: .5rem 0 .75rem; }
 .display-dials label { display: flex; gap: .4rem; align-items: center; }
+.display-settings h3 { margin: 1.25rem 0 .25rem; font-size: 1rem; }
 .backdrop.preview { position: relative; inset: auto; height: 10rem; width: 100%;
   border: 1px solid var(--line); border-radius: 6px; background: var(--page, #f2f3f5);
   --backdrop-scale: .7; }
@@ -1122,7 +1171,8 @@ body:has(.backdrop) :is(main, .site-footer) { position: relative; z-index: 1; }
   box-shadow: -4px 0 12px rgba(20, 30, 50, .12); }
 .job-panel-body { flex: 1; overflow-y: auto; padding: 0 1rem; }
 .job-panel-body .preview { background: none; padding: 0; margin: 0; }
-.job-panel-foot { padding: .75rem 1rem; border-top: 1px solid var(--line); }
+.job-panel-foot { padding: .75rem 1rem; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: .45rem; }
+.job-panel-foot button[data-save-draft] { width: 100%; padding: .4rem; font: inherit; }
 .job-panel-foot button.primary { width: 100%; padding: .55rem; font: inherit; font-weight: 600; color: #fff;
   background: var(--accent); border: 0; border-radius: 4px; cursor: pointer; }
 .job-panel-tab { position: fixed; right: 0; top: 50%; z-index: 9; writing-mode: vertical-rl; transform: rotate(180deg);
@@ -1339,13 +1389,15 @@ table.library-table tr.missing td { color: var(--muted); }
 .check.locked { color: var(--muted); }
 .lock-icon { vertical-align: -1px; color: var(--muted); }
 table.library-table td.num, table.library-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
-/* The combination reads "MAFFT x IQ-TREE x ModelFinder" and the gap version "Parsimony
-   (shared presence)": wrapping either turns one row into three and makes the whole table
-   taller than it needs to be. */
-/* Combination and gap names wrap (they can be long, e.g. "mafft/iqtree/Q.PFAM+F+I+R7"),
-   so the table fits its section without a horizontal scroll. */
+/* Combination and gap names wrap (they can be long, e.g. "MAFFT × IQ-TREE ×
+   Q.PFAM+F+I+R7"), so the table fits its section without a horizontal scroll; but only
+   between words: `anywhere` let the table squeeze them to a few letters a line beside
+   the Controls panel ("MAF / FT × / IQ- / TRE"). A word too long for the cell still breaks. */
 table.library-table td.combination, table.library-table th.combination {
-  white-space: normal; overflow-wrap: anywhere; max-width: 13rem; }
+  white-space: normal; overflow-wrap: break-word; max-width: 13rem; }
+/* Each part of the name (library_views.label_parts) on one line: wraps fall between
+   aligner, tree and model, never after the hyphen in "IQ-TREE". */
+table.library-table td.combination .whole { white-space: nowrap; }
 /* A length outside the extant range (_length_cell.html): red when longer, blue when
    shorter, the reason in a tooltip on hover or keyboard focus. */
 .length-flag { position: relative; font-weight: 600; cursor: help; white-space: nowrap; }
@@ -1380,9 +1432,10 @@ details.advanced-strategies > summary { cursor: pointer; color: var(--accent);
 .budget-slider-row { flex: 1 1 100%; display: flex; align-items: center; gap: .45rem; margin-top: .35rem; }
 .budget-slider-row .budget-slider { flex: 1 1 auto; margin: 0; min-width: 0; }
 .slider-end { font-size: .72rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* "Updating library…": shown over the page while a design is being worked out. Some
-   designs come back in a blink and some take seconds, so library.js waits a moment before
-   showing this and then keeps it up long enough to be read, rather than flashing.
+/* "Updating library…": shown over the page while a design is being worked out (and the
+   viewers' "Loading the tree…", viewer_busy.js). Some designs come back in a blink and
+   some take seconds, so library.js waits a moment before showing this and then keeps it
+   up long enough to be read, rather than flashing.
    The motif is a row of tiles filling left to right, the same shape as the sequences on
    the page, so the animation says what is being worked on rather than merely spinning. */
 .busy-overlay { position: fixed; inset: 0; z-index: 30; display: flex;
@@ -1421,8 +1474,20 @@ details.advanced-strategies > summary { cursor: pointer; color: var(--accent);
 .axis-row input[type="number"] { width: 5.5rem; }
 .axis-row .hint { flex: 1 1 16rem; }
 .axis-row .presets { display: inline-flex; gap: .2rem; }
-.axis-row .presets .on { border-color: var(--accent); color: var(--accent); }
-.design-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .5rem 0 0; }
+/* The chosen preset (Fill or a number) as a filled chip. `:root[data-skin]` because the
+   skins style every button and would otherwise win. */
+:root[data-skin] .axis-row .presets button.mini.on,
+:root[data-skin] .axis-row .presets button.mini.on:hover {
+  background: var(--accent); border-color: var(--accent); color: var(--bg); }
+/* Under Fill the draws box shows what Fill drew, not a number anyone typed. */
+:root[data-skin] .axis-row input.filled { color: var(--muted); font-style: italic; }
+/* The design form's one button, centred under the grid. Unprefixed, so each skin's own
+   `button.primary` rule (all of them prefixed `:root[data-skin]`) still decides its look;
+   this is what Skinless gets. */
+.design-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
+  gap: .6rem; margin: .9rem 0 0; }
+.design-actions button.primary { padding: .45rem 1.4rem; font-weight: 600;
+  background: var(--accent); border-color: var(--accent); color: #fff; }
 .design-count { margin: .75rem 0 .15rem; }
 /* "?" beside a column name, opening a short explanation. The popover API shows it; where
    that is unsupported the panel stays hidden rather than spilling into the page. */
@@ -1504,7 +1569,7 @@ table.library-table tr.target-detail td { padding-top: 0; }
 .sm-tile { display: inline-block; width: 13px; height: 15px; line-height: 15px; text-align: center; border-radius: 2px; }
 .sm-alt { height: 11px; line-height: 11px; font-size: 9px; opacity: .95; }
 .sm-site.uncertain > .sm-tile:first-child { outline: 1px solid var(--fg); outline-offset: -1px; }
-table.library-table td.node { white-space: nowrap; }
+table.library-table td.node > * { white-space: nowrap; }
 .threshold-control { display: flex; flex-direction: column; gap: .2rem; }
 .threshold-label { font-size: .9em; line-height: 1.15; color: var(--muted); white-space: nowrap; }
 .threshold-inputs { display: flex; align-items: center; gap: .5rem; }
@@ -1553,6 +1618,12 @@ body[data-section="libraries"] { --panel-width: 19rem; }
    is needed to outrank the skins' own `main` rule. */
 :root body.library-panel-open main { margin-right: var(--panel-width); }
 @media (max-width: 900px) { :root body.library-panel-open main { margin-right: 0; padding-bottom: 60vh; } }
+/* With the Controls panel open on a mid-width window, the ancestors table needs the room
+   more than the "On this page" list does (as New Job's steps do: .submit-toc). */
+@media (min-width: 981px) and (max-width: 1500px) {
+  body.library-panel-open .toc-layout { grid-template-columns: minmax(0, 1fr); }
+  body.library-panel-open .page-toc { display: none; }
+}
 .library-panel .job-panel-body { display: flex; flex-direction: column; gap: .9rem; padding-top: .8rem; }
 .panel-field { display: flex; flex-direction: column; gap: .25rem; font-size: .9rem; color: var(--muted); }
 .panel-field > span:first-child, .panel-field legend { font-size: .9rem; color: var(--muted); }
@@ -1622,6 +1693,11 @@ h2.with-defaults .use-defaults { margin-left: auto; font-size: .8rem; font-weigh
 .analog-table tr.this td { font-weight: 600; }
 .analog-table .pop-flag { color: var(--muted); cursor: help; }
 .analog-controls { margin: .75rem 0 .25rem; }
+/* "Compare each alignment's best N models": the slider and its words on one line. */
+.analog-top { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .8rem; }
+.analog-top label { display: flex; align-items: center; gap: .5rem; }
+.analog-top input[type="range"] { width: 10rem; }
+.analog-top output { min-width: 7.5rem; font-variant-numeric: tabular-nums; }
 .analog-frame .frame-head .zoom-inputs { flex-direction: row; }
 
 /* My alignments and the alignment editor (alignment_editor_views). */
@@ -1716,6 +1792,8 @@ h2 .badge.simulated { margin-left: .4rem; }
   padding: .05rem .5rem; border-radius: 999px; border: 1px solid var(--imported); color: var(--imported);
   background: var(--imported-soft); vertical-align: middle; white-space: nowrap; }
 .imported-banner { border-left: 4px solid var(--imported); background: var(--imported-soft); padding: .45rem .9rem; }
+/* Settings -> Display -> Advanced, kept per browser (skins.IMPORTED_MARKS_COOKIE). */
+:root[data-imported-marks="hide"] [data-imported-mark] { display: none !important; }
 #import-job { max-width: 34rem; }
 .import-name input[name="name"] { max-width: 100%; }
 .from-homologs.simulated { border-left-color: var(--sim); background: var(--sim-soft); }
@@ -1723,9 +1801,14 @@ h2 .badge.simulated { margin-left: .4rem; }
 .simulation-form .choices label { display: inline-flex; gap: .35rem; align-items: center; }
 .simulation-form input[type="number"] { width: 6rem; }
 .simulation-form textarea { width: 100%; max-width: 46rem; font-family: ui-monospace, monospace; }
+/* The replicates table fits the page: Truth and the actions wrap between their items
+   (each file name, link or button whole), never past the right margin. */
 .simulation-result table.replicates td.files a { white-space: nowrap; }
 .simulation-result table.replicates .files { text-align: left; }
-.simulation-result table.replicates td.actions { white-space: nowrap; }
+.simulation-result table.replicates td.files { white-space: normal; min-width: 9rem; }
+.simulation-result table.replicates td.actions { white-space: normal; text-align: left; }
+.simulation-result table.replicates td.actions > * { white-space: nowrap; }
+.simulation-result table.replicates td.actions .inline-form { margin: 0 .4rem .2rem 0; }
 
 /* My Jobs: job types (phylobot.job_types) and the filters. Each type takes its work-
    estimate colour (--work-*), so a stage looks the same here, in the steps graph and in
@@ -1905,6 +1988,13 @@ table.jobs tr.follow-up-row > td { background: color-mix(in srgb, var(--accent) 
 .viz-tip[hidden] { display: none; }
 .viz-tip strong { font-size: .95rem; }
 .viz-tip span { color: var(--muted); }
+/* Work estimate: the scatter and the histogram side by side, stacked when narrow. */
+.work-figure { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 1.25rem; }
+.work-figure figure { margin: 0; min-width: 0; }
+.work-figure figcaption { margin: .3rem 0 0; font-size: .82rem; }
+.work-line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
+.work-line.main { stroke: var(--fg); stroke-width: 1.5; stroke-dasharray: none; opacity: .7; }
+.work-band { fill: var(--viz-grid); opacity: .6; }
 table.usage-largest { width: 100%; border-collapse: collapse; font-size: .9rem; }
 table.usage-largest td { padding: .4rem .2rem; border-bottom: 1px solid var(--line); }
 table.usage-largest tr:last-child td { border-bottom: 0; }
@@ -2299,6 +2389,32 @@ table.path-support tfoot th, table.path-support tfoot td { border-top: 2px solid
 .tree-figure.path-picking .tree-leaf:hover, .tree-figure .tree-leaf.path-target { fill: #e08214; }
 .tree-figure.path-picking a.tree-node:hover .dot, .tree-figure .path-start .dot,
 .tree-figure .path-target .dot { fill: #e08214; r: 6.5px; }
+/* Selecting ancestors on the tree for a library (tree_select.js). Green (--pick, which
+   dark.css brightens), apart from the path's orange and the nodes' blue; page CSS only,
+   so downloads never show the picks. */
+:root { --pick: #1b7f5a; }
+.tree-toolbar button.tree-select { font-size: .9rem; }
+/* :root[data-skin]: the skins style every button, and would hide the pressed state. */
+.tree-toolbar button.tree-select[aria-pressed="true"],
+:root[data-skin] .tree-toolbar button.tree-select[aria-pressed="true"] { font-weight: 600;
+  border-color: var(--pick); background: color-mix(in srgb, var(--pick) 14%, var(--bg)); }
+.tree-figure.ancestor-selecting .tree-toolbar-tip { visibility: hidden; }  /* "click to view" */
+/* Sticky under the top bar, so it stays in reach while picking nodes far down a tall
+   tree; as wide as its contents, to leave the overview thumbnail (right) uncovered. */
+.tree-select-bar { position: sticky; top: 3.4rem; z-index: 4; width: fit-content; max-width: 100%;
+  box-sizing: border-box; margin: .2rem 0 .5rem; padding: .4rem .7rem; border-left: 3px solid var(--pick);
+  background: color-mix(in srgb, var(--pick) 9%, var(--bg)); font-size: .92rem;
+  box-shadow: 0 2px 8px rgba(20, 30, 50, .10); }
+.tree-select-bar p { margin: .15rem 0; }
+.tree-select-status { overflow-wrap: anywhere; }
+.tree-select-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .7rem; }
+.tree-select-actions label { display: inline-flex; align-items: center; gap: .35rem; margin: 0; }
+.tree-select-actions button { white-space: nowrap; }
+.tree-figure.ancestor-selecting a.tree-node, .tree-figure.ancestor-selecting .tree-clade { cursor: copy; }
+/* [fill]: outranks dark.css's remap of the dots' own colour (svg [fill="#2457a6"]). */
+.tree-figure.ancestor-selecting a.tree-node:hover .dot[fill] { fill: var(--pick); r: 6px; }
+.tree-figure .ancestor-picked .dot[fill] { fill: var(--pick); r: 6.5px; stroke: var(--pick); stroke-width: 5px;
+  stroke-opacity: .3; }
 .tree-figure .path-preview-route { fill: none; stroke: #e08214; stroke-width: 4px; stroke-linecap: round;
   stroke-linejoin: round; pointer-events: none; }
 /* The structure page (structure_views, structure.js): one to four panels, each a 3D stage
@@ -2334,6 +2450,8 @@ table.path-support tfoot th, table.path-support tfoot td { border-top: 2px solid
 .structure-swatch { display: inline-block; flex: none; width: .95em; height: .95em; border-radius: 3px;
   border: 1px solid rgba(0, 0, 0, .25); vertical-align: -.1em; }
 .structure-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; margin: .5rem 0 .2rem; }
+.structure-export { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .9rem; margin: .3rem 0; font-size: .9rem; }
+.structure-export a { display: inline-flex; align-items: center; gap: .25rem; }
 .structure-picked { min-height: 1.4em; margin: .2rem 0; font-size: .88rem; white-space: pre-line; }
 .structure-fits { margin-top: .6rem; }
 .structure-fits > summary, .structure-suggested > summary { cursor: pointer; color: var(--accent); font-size: .92rem; }
@@ -2355,8 +2473,9 @@ table.path-support tfoot th, table.path-support tfoot td { border-top: 2px solid
 .sx.picked { outline: 2px solid var(--accent); outline-offset: 0; border-radius: 2px; }
 .sx.sx-between { width: auto; padding: 0 .1rem; cursor: default; }
 .sx.sx-between b { padding: 0 .15rem; color: #111; font-size: 10px; }
-.structure-changes { max-height: 26rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; }
-.structure-changes table { margin: 0; width: 100%; }
+.structure-changes { width: fit-content; max-width: 100%; max-height: 26rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; }
+.structure-changes table { margin: 0; width: auto; }
+.structure-changes td { white-space: nowrap; }
 .structure-changes thead th { position: sticky; top: 0; background: var(--bg); }
 .structure-changes tr.off-structure td { color: var(--muted); }
 /* Attaching structures. The section sits in a second two-column container under the
@@ -2383,3 +2502,68 @@ html.structure-full #view .structure-stage { height: max(20rem, calc(100vh - 28r
 html.structure-full #view .count-4 .structure-stage { height: max(14rem, calc(50vh - 13rem)); }
 html.structure-full #view .structure-fits { display: none; }
 .structure-checks label svg { opacity: .7; }
+
+/* Alignment and model menus (_model_menus.html: ESR, Simulations): side by side,
+   wrapping on a narrow page. */
+.model-menus { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; }
+.model-menus label { display: flex; align-items: center; gap: .45rem; }
+.model-menus select { max-width: 100%; }
+.esr-best-note { margin-top: -.25rem; }
+/* Simulations, section 4: the fitted-model button and its note, the menus wrapping as one
+   line, and the values table (frequencies, class weights, FreeRate) side by side. */
+.sim-fitted { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .8rem; }
+.sim-model-menus { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+.sim-values { margin: .6rem 0; }
+.sim-values > summary { cursor: pointer; font-weight: 600; }
+.sim-values-tables { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: flex-start; margin-top: .5rem; }
+.sim-values-table caption { text-align: left; font-weight: 600; padding-bottom: .25rem; }
+.sim-values-table input[type="number"] { width: 6.5rem; }
+.sim-values-tables > table[hidden] { display: none; }
+.kept-files { margin: .2rem 0 .6rem; }
+.simulation-result table.replicates td.actions > a { display: inline-block; margin-right: .6rem; }
+/* Accuracy Against Simulated Truth: the plot's controls and its key of removable series. */
+.truth-plot-controls { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0 .4rem; }
+/* The reliability key's × (an SVG text, class "hover" so downloads leave it out). */
+svg .legend-remove { cursor: pointer; }
+svg .legend-remove:hover, svg .legend-remove:focus { fill: var(--accent); outline: none; }
+.truth-result figure.esr-chart svg { max-width: 100%; height: auto; }
+/* By Depth's four scatters: two across (nearest tip; average distance), one on a narrow page. */
+.truth-depth-grid { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: 1rem 1.5rem; align-items: start; }
+.truth-depth-grid figure svg { max-width: 100%; height: auto; }
+@media (max-width: 980px) { .truth-depth-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Structure page: where the sites fall (structure_views.site_tally) */
+.structure-tally { width: auto; margin: .4rem 0; }
+.structure-tally td.enriched, .help-popover .enriched { font-weight: 700; background: color-mix(in srgb, #d55e00 18%, transparent); }
+.structure-tally-ligand td:first-child { padding-left: 1.2rem; }
+.structure-place { display: block; font-size: .82em; }
+.structure-doubt-plot { margin: .4rem 0 .8rem; max-width: 100%; }
+.structure-composition { margin: .4rem 0 .6rem; max-width: 100%; }
+.structure-composition svg { max-width: 100%; height: auto; }
+.structure-numbers > summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+.structure-swatch-guide { background: transparent; border-left: 2px dashed currentColor; border-radius: 0; width: .5rem; opacity: .6; }
+.structure-swatch-marked { background: transparent; border: 2px solid currentColor; }
+.structure-doubt-plot svg { max-width: 100%; height: auto; }
+.structure-doubt-dot { cursor: pointer; }
+.structure-swatch-ring { background: transparent; border: 1.5px solid currentColor; border-radius: 50%; }
+/* The strip's structure rows: secondary structure (ink) and where each residue sits. */
+.sx-names .sx-track-name { height: .9rem; line-height: .9rem; font-size: 11px; color: var(--muted); margin-bottom: .1rem; }
+.sx em { display: block; height: .9rem; margin-bottom: .1rem; position: relative; }
+.sx em.sx-ss-H::before, .sx em.sx-ss-E::before, .sx-key-ss::before { content: ""; position: absolute; left: 0; right: 0; background: currentColor; }
+.sx em.sx-ss-H::before, .sx-key-H::before { top: .15rem; bottom: .15rem; opacity: .6; }
+.sx em.sx-ss-E::before, .sx-key-E::before { top: .32rem; bottom: .32rem; opacity: .4; }
+.sx em.sx-where { opacity: .85; }
+.sx-key { margin-top: .5rem; font-size: .85rem; }
+/* The painted sequence's other plausible states, under the sequences. */
+.sx b.sx-other { font-size: 11px; }
+.sx b.sx-other:not(.sx-other + .sx-other) { margin-top: .25rem; }
+.sx-names .sx-other-name { font-size: 11px; }
+.sx-names .sx-other-name:not(.sx-other-name + .sx-other-name) { margin-top: .25rem; }
+.sx-key-ss { display: inline-block; position: relative; width: 1.6rem; height: .9rem; vertical-align: middle; }
+.sx-key-near { display: inline-block; position: relative; width: .9rem; height: .9rem; border-radius: 2px; background: var(--line); vertical-align: middle; }
+.sx-key-near::after, .sx em.sx-near::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: #1d2330; box-shadow: 0 0 0 1px #fff; }
+/* The Selection section's codeml table: text left, numbers right, "?" beside each model. */
+table.results.codeml-models th, table.results.codeml-models td { text-align: left; }
+table.results.codeml-models th.num, table.results.codeml-models td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.codeml-models td.model-name { white-space: nowrap; }
+.selection-agreement h3 { margin-bottom: .3rem; }

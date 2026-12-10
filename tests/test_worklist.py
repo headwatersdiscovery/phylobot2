@@ -97,21 +97,29 @@ def family(owner: User) -> dict[str, Job]:
     parent = Job.objects.create(owner=owner, name="Parent", status=Job.Status.SUCCEEDED)
     pid = str(parent.id)
     esr = Job.objects.create(
-        owner=owner, name="ESR on parent", status=Job.Status.RUNNING,
+        owner=owner,
+        name="ESR on parent",
+        status=Job.Status.RUNNING,
         params={"esr": True, "esr_of": {"kind": "job", "job": pid}},
     )
     unc = Job.objects.create(
-        owner=owner, name="Uncertainty of parent", status=Job.Status.SUCCEEDED,
+        owner=owner,
+        name="Uncertainty of parent",
+        status=Job.Status.SUCCEEDED,
         params={"uncertainty_of": {"parent": pid}},
     )
     extension = Job.objects.create(owner=owner, name="Extension", status=Job.Status.SUCCEEDED,
                                    extends=parent)  # fmt: skip
     grandchild = Job.objects.create(
-        owner=owner, name="Properties of the extension", status=Job.Status.FAILED,
+        owner=owner,
+        name="Properties of the extension",
+        status=Job.Status.FAILED,
         params={"properties_of": {"parent": str(extension.id)}},
     )
     orphan = Job.objects.create(
-        owner=owner, name="ESR on a job not listed", status=Job.Status.SUCCEEDED,
+        owner=owner,
+        name="ESR on a job not listed",
+        status=Job.Status.SUCCEEDED,
         params={"esr_of": {"kind": "job", "job": "00000000-0000-0000-0000-000000000000"}},
     )
     alone = Job.objects.create(owner=owner, name="Alone", status=Job.Status.SUCCEEDED,

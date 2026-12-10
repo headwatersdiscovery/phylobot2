@@ -1,6 +1,38 @@
 {# ESR by branch length (esr_lengths): the quarters table and two scatters. #}
 <div class="esr-lengths" id="esr-lengths">
-  <h3>By branch length</h3>
+  <h3>By branch length <button type="button" class="help-dot" popovertarget="help-esr-lengths" aria-label="What the By branch length table means">?</button><span class="help-popover esr-lengths-help" popover id="help-esr-lengths">
+    <strong>The By branch length table</strong>
+    <span>
+      <span>Each held-out sequence is reconstructed from the rest of the tree and compared with
+        the real one. Rows pool the sequences by how far each sits from the others.</span>
+      <span><b>Level</b>: E0 or E1, how the sequence was held out (the "?" beside E0 and E1 above).</span>
+      <span><b>Sequences</b>: which sequences the row pools: a quarter of them by pendant length,
+        shortest first, or All.</span>
+      <span><b>Pendant</b>: a sequence's <em>pendant branch</em> is the one joining it to the rest of
+        the tree, from the tip to its parent node. The column gives the shortest and longest in
+        the group, in substitutions per site. A long one means a sequence far from all the others,
+        so harder to reconstruct.</span>
+      <span><b>Tips</b>: how many held-out sequences the row pools.</span>
+      <span><b>Sites</b>: how many residues were scored, summed over those sequences: every column
+        where a held-out sequence has an amino acid (its gaps are not scored).</span>
+      <span><b>Accuracy</b>: the share of those sites, 0 to 1, where the reconstruction's most
+        probable residue (the MAP state) is the real one.</span>
+      <span><b>Mean pp</b>: the MAP state's posterior probability, averaged over the sites, 0 to 1:
+        how often the reconstruction expects to be right.</span>
+      <span><b>Gap</b>: Mean pp minus Accuracy, in the same 0-to-1 units. Above 0 the posteriors are
+        overconfident, below 0 underconfident; 0 is honest on average.</span>
+      <span><b>ECE</b> (expected calibration error), 0 to 1, lower is better: the sites are put in ten
+        bins by the MAP state's posterior (0–0.1, …, 0.9–1); in each bin the difference between
+        its accuracy and its mean pp is taken, ignoring sign, and the bins are averaged weighted by
+        their sites. Unlike Gap, over- and underconfidence in different bins cannot cancel out.</span>
+      <span><b>Wrong at pp ≥ {{ l.confident }}</b>: confidently wrong calls, sites whose MAP state had a
+        posterior of {{ l.confident }} or more and was not the real residue. A count per held-out
+        sequence (the mean over the row's sequences), not a share.</span>
+      <span><b>AltAll catches</b>: of the wrong calls, the percentage where the real residue had a
+        posterior of {{ l.altall }} or more: an alternative strong enough for AltAll (Eick et al.
+        2017), or a library that samples such alternatives, to have included it.</span>
+    </span>
+  </span></h3>
   <p class="hint">Accuracy falls on long pendant branches whatever the model, because a
     distant sequence is harder to reconstruct. What matters for trusting the posteriors is
     whether the <em>gap</em> between mean posterior and accuracy grows with them.

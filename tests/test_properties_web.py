@@ -106,9 +106,9 @@ class TestWhatItSends:
         job = Job.objects.latest("created_at")
         assert job.params["properties"] == [*properties.DEFAULTS, "disorder"]
 
-    def test_a_predictor_without_the_main_box_sends_nothing(self, client: Client) -> None:
+    def test_a_predictor_without_the_main_box_sends_none(self, client: Client) -> None:
         assert post(client, extra_properties="esm_likelihood").status_code == 302
-        assert "properties" not in Job.objects.latest("created_at").params
+        assert Job.objects.latest("created_at").params["properties"] == []
 
     def test_the_predictors_start_unticked(self, client: Client) -> None:
         page = client.get("/jobs/new/").content.decode()
@@ -117,11 +117,15 @@ class TestWhatItSends:
             assert box and "checked" not in box.group(0)
         assert forms.section_defaults()["ancestors"]["extra_properties"] == []
 
-    def test_unticked_sends_nothing(self, client: Client) -> None:
-        """The pipeline's own default is none, so an absent param means no properties and
-        a hand-run pipeline or golden scenario is unaffected."""
+    def test_unticked_sends_none(self, client: Client, tmp_path: Path) -> None:
+        """Unticked sends an empty list, outright: the pipeline's own default is every
+        property (nextflow.config, owner 2026-10-20, so a hand run measures them), so an
+        absent param measured them anyway (found 2026-11-26, a reconstruction job)."""
         assert post(client).status_code == 302
-        assert "properties" not in Job.objects.latest("created_at").params
+        job = Job.objects.latest("created_at")
+        assert job.params["properties"] == []
+        sent = executors.build_params(job, tmp_path, tmp_path / "out")
+        assert sent["properties"] == []
 
     def test_a_trees_only_job_sends_nothing(self, client: Client) -> None:
         assert post(client, properties="on", run_ancestors="").status_code == 302

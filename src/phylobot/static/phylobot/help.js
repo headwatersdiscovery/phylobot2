@@ -40,6 +40,16 @@
   addEventListener("resize", replace);
 
   document.addEventListener("click", (event) => {
+    // A link marked data-help-click="<popover id>" (the job page's Extend for a job that
+    // can't be): a click opens that popover beside it instead of following the link.
+    const link = event.target.closest && event.target.closest("a[data-help-click]");
+    const linked = link && document.getElementById(link.dataset.helpClick);
+    if (linked && linked.showPopover) {
+      event.preventDefault();
+      anchors.set(linked, link);
+      if (!isOpen(linked)) linked.showPopover();
+      return;
+    }
     const dot = event.target.closest && event.target.closest(".help-dot[popovertarget]");
     const pop = dot && popoverOf(dot);
     if (!pop) return;

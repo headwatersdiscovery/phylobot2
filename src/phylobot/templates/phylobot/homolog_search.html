@@ -7,7 +7,8 @@
 {% block content %}
 <script src="{% static 'phylobot/homologs.js' %}" defer></script>
 <script src="{% static 'phylobot/rename.js' %}" defer></script>
-<p><a href="{% url 'homologs' %}">← Find homologs</a></p>
+<p><a href="{% url 'homologs' %}{% if draft %}?draft={{ draft.id }}{% endif %}">← Find homologs</a></p>
+{% include "phylobot/_draft_banner.html" %}
 {% if saved_example %}
   <div class="page-head">
     <div class="title-view">

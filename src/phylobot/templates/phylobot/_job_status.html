@@ -23,6 +23,15 @@
         {% include "phylobot/_icon.html" with name="extend" size=16 %} Extend…</a>
       <span class="hint">A new job that keeps these results and adds {{ extend_label }}.
         This job stays as it is.</span></p>
+    {% elif finished %}{# Drawn all the same (an imported job, a follow-up...): a click says #}
+    {# why not. A link like the real one, so every skin draws the two alike; help.js opens #}
+    {# the popover instead of following it. #}
+    <p class="stages-extend">
+      <a class="button extend-refused" href="#help-extend-refused" role="button"
+         data-help-click="help-extend-refused">
+        {% include "phylobot/_icon.html" with name="extend" size=16 %} Extend…</a>
+      <span class="help-popover" popover id="help-extend-refused"><strong>This job can't be extended</strong>
+        <span>{{ extend_refusal }}</span></span></p>
     {% endif %}
     {% if plan %}{# what the job was set to do (forms.describe), folded away with the steps #}
     <p class="job-plan">{% for step in plan %}{% if forloop.first %}{{ step|capfirst }}{% else %}{{ step }}{% endif %}{% if not forloop.last %} → {% endif %}{% endfor %}.</p>{% endif %}
@@ -37,6 +46,12 @@
   {% if branch_site_of %}{% include "phylobot/_branch_site_result.html" %}{% endif %}
   {% if simulation %}{% include "phylobot/_simulation_result.html" %}{% endif %}
   {% if esr_run %}{% include "phylobot/_esr_result.html" %}{% endif %}
+  {# Ancestors against the simulation's truth (truth_views): about a second per #}
+  {# combination, so asked for once the page has loaded. #}
+  {% if truth_possible %}<section class="results truth-result" id="truth"
+      hx-get="{% url 'truth_section' job.id %}" hx-trigger="load" hx-swap="outerHTML">
+    <h2><button type="button" class="fold-toggle" aria-expanded="true" aria-controls="truth-body">Accuracy Against Simulated Truth</button></h2>
+    <div class="fold-body" id="truth-body"><p class="hint">Scoring the ancestors against the simulation's true ones…</p></div></section>{% endif %}
 
 
   {% load static %}
@@ -49,8 +64,8 @@
       <div class="fold-body" id="results-body">
       {% with stage=summary.stop_after|default:"ancestors" %}
       <div class="viewer-grid">
-        {# One card is marked as the place to begin: the #}
-        {# tree where there is one (its nodes lead to the ancestors), else the alignments. #}
+        {# One card is marked as the place to begin: the tree where there is one (its #}
+        {# nodes lead to the ancestors; highlighted, no badge), else the alignments. #}
         <a class="viewer-card{% if stage == "alignments" %} start{% endif %}" href="{% url 'alignment_viewer' job.id %}">
           {% if stage == "alignments" %}<span class="viewer-start">Start here</span>{% endif %}
           <img src="{% static 'phylobot/alingment_icon.png' %}" alt="" class="viewer-icon">
@@ -65,7 +80,6 @@
         </div>
         {% else %}
         <a class="viewer-card start" href="{% url 'tree_viewer' job.id %}">
-          <span class="viewer-start">Start here</span>
           <img src="{% static 'phylobot/treeviewer_icon.png' %}" alt="" class="viewer-icon">
           <span class="viewer-title">Tree Viewer →</span>
         </a>
@@ -134,18 +148,7 @@
               <a href="{% url 'results_export' job.id result.anchor 'xlsx' %}" title="This table as an Excel workbook: statistics unrounded, one row per combination">Excel</a></p>{% endif %}
           </div>
           {% include "phylobot/_results_table.html" with table=result.table show_title=False %}
-          {% for paml in result.codeml %}
-            <div class="codeml-result">
-              <h4>{{ paml.table.title }}</h4>
-              <p class="hint">{{ paml.table.subtitle }}</p>
-              {% include "phylobot/_results_table.html" with table=paml.table show_title=False %}
-              {% if paml.tests or paml.sites %}
-                <p><strong>Positive selection</strong></p>
-                <ul class="selection">{% for line in paml.tests %}<li>{{ line }}</li>{% endfor %}
-                  {% for line in paml.sites %}<li>{{ line }}</li>{% endfor %}</ul>
-              {% endif %}
-            </div>
-          {% endfor %}
+          {% if result.codeml %}<p class="hint">PAML codeml on this alignment: in <a href="#selection-{{ result.anchor }}">Selection (PAML codeml)</a>, below.</p>{% endif %}
           {% for table in result.modelfinder %}
             <details class="candidates">
               <summary>{{ table.title }} ({{ table.total }} model{{ table.total|pluralize }})</summary>
@@ -157,6 +160,64 @@
       {% endif %}{% endfor %}
       {% endif %}
       {% endwith %}
+      </div>
+    </section>
+  {% endif %}
+
+  {% if any_codeml %}
+    {% comment %}Every alignment's codeml in one place (site models, their tests, and the
+    branch-site tests run from the tree viewer), so they read together; each alignment's
+    own section above only points here.{% endcomment %}
+    <section class="results" id="selection">
+      <h2><button type="button" class="fold-toggle" aria-expanded="true" aria-controls="selection-body">Selection (PAML codeml)</button></h2>
+      <div class="fold-body" id="selection-body">
+      <p class="hint">codeml's site models on each alignment's codon tree{% if job.params.codeml_trees == "all" %}s{% endif %}, their tests for positive selection at sites, and the branch-site tests run from the tree viewer on chosen branches. Each "?" says how to read the result beside it.</p>
+      {% if selection_agreement %}
+      <div class="selection-agreement" id="selection-across">
+        <h3>Across Alignments <button type="button" class="help-dot" popovertarget="help-selection-across" aria-label="About agreement across alignments">?</button><span class="help-popover" popover id="help-selection-across"><strong>Across Alignments</strong><span><span>Alignment errors are the main source of false positives in these tests (Fletcher &amp; Yang 2010): a misaligned codon looks like a burst of non-synonymous change. A test that is significant on every alignment, and sites that every alignment picks out, do not depend on how the sequences were aligned.</span><span>Sites are matched through the residues of {{ selection_reference }}, since the same column number means different residues in different alignments. A site with a gap there is left out.</span><span>Aligners that produced the same codon alignment give the same results: they count as one check, not several.</span></span></span></h3>
+        <ul class="selection">{% for a in selection_agreement %}
+          <li>{{ a.sentence }}{% if a.shared %} Sites above 0.95 on every alignment ({{ a.shared|length }}): {{ a.shared|join:", " }}.{% endif %}{% if a.some %} On some only ({{ a.some|length }}): {{ a.some|join:", " }}.{% endif %}</li>{% endfor %}
+        </ul>
+        {% if selection_identical %}<p class="hint">{% for group in selection_identical %}{{ group|join:" and " }} produced the same codon alignment, so their results are identical: one check, not {{ group|length }}.{% if not forloop.last %} {% endif %}{% endfor %}</p>{% endif %}
+        {% if selection_reference %}<p class="hint">Sites are numbered by {{ selection_reference }}'s residues here, and by alignment column below.</p>{% endif %}
+      </div>
+      {% endif %}
+      {% for result in alignment_results %}{% if result.codeml %}
+        <div class="alignment-result" id="selection-{{ result.anchor }}">
+          <h3><button type="button" class="fold-toggle" aria-expanded="true" aria-controls="selection-{{ result.anchor }}-body">{{ result.label }}</button></h3>
+          <div class="fold-body" id="selection-{{ result.anchor }}-body">
+          {% for paml in result.codeml %}
+            <div class="codeml-result">
+              <h4>{{ paml.table.title }} <button type="button" class="help-dot" popovertarget="help-codeml-{{ paml.combination|slugify }}" aria-label="About the site models and branch-site tests">?</button><span class="help-popover" popover id="help-codeml-{{ paml.combination|slugify }}"><strong>Site Models and Branch-Site Tests</strong><span><span><b>Site models</b> (M0 to M8) let dN/dS vary among codons but give each codon the same dN/dS on every branch. They ask: <i>are some sites under positive selection anywhere in the tree?</i> The tests are M1a against M2a and M7 against M8 (2 degrees of freedom).</span><span><b>Branch-site tests</b> (Model A against its null) also let the branches you choose, the foreground, have their own dN/dS. They ask: <i>are some sites under positive selection on these branches?</i> Model A is M1a with a class added for codons under selection on the foreground, so M1a vs M2a is its site-model counterpart.</span><span>Each runs as a job of its own, from the tree viewer. One run on this tree (same codon alignment and branching order) has log-likelihoods that compare with the table here; one run on another tree does not.</span></span></span></h4>
+              <p class="hint">{{ paml.table.subtitle }}</p>
+              {% with pid=paml.combination|slugify %}
+              <div class="table-scroll"><table class="results codeml-models">
+                <thead><tr><th>Model</th><th>dN/dS estimates</th><th class="num">log L</th><th class="num">params</th><th class="num">AIC</th><th>Ancestors</th></tr></thead>
+                <tbody>{% for m in paml.models %}<tr{% if m.best %} class="best"{% endif %}>
+                  <td class="model-name">{{ m.model }} {% include "phylobot/_reading.html" with reading=m.reading id="codeml-"|add:pid|add:"-"|add:m.model %}</td>
+                  <td>{{ m.estimates }}</td><td class="num">{{ m.lnl|floatformat:1 }}</td><td class="num">{{ m.parameters }}</td>
+                  <td class="num">{% if m.best %}<strong title="The lowest AIC on this tree">{{ m.aic|floatformat:1 }}</strong>{% else %}{{ m.aic|floatformat:1 }}{% endif %}</td>
+                  <td>{% for text, url in m.links %}<a href="{{ url }}">{{ text }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</td></tr>{% endfor %}
+                </tbody></table></div>
+              {% if paml.tests or paml.sites %}
+                <p><strong>Positive selection at sites</strong> (anywhere in the tree)</p>
+                <ul class="selection">{% for t in paml.tests %}<li>{{ t.line }} {% include "phylobot/_reading.html" with reading=t.reading id="codeml-"|add:pid|add:"-"|add:t.result.name|slugify %}</li>{% endfor %}
+                  {% for s in paml.sites %}<li>{{ s.line }} {% include "phylobot/_reading.html" with reading=s.reading id="codeml-"|add:pid|add:"-sites-"|add:s.model %}</li>{% endfor %}</ul>
+              {% endif %}
+              {% endwith %}
+              <p><strong>Positive selection on chosen branches</strong> (branch-site tests){% if paml.tree_url %} · <a href="{{ paml.tree_url }}">Test branches on this tree</a>{% endif %}</p>
+              {% if paml.branch_site %}<ul class="selection branch-site-lines">{% for t in paml.branch_site %}
+                <li><a href="{% url 'job_detail' t.job.id %}">{{ t.foreground|capfirst }}</a>{% if t.result %}{% with r=t.result %}:
+                  2ΔlnL = {{ r.statistic|floatformat:1 }}, p = {{ r.p_text }} (χ², 1 df):
+                  {% if r.p_value < 0.05 %}positive selection on the foreground supported at 5%{% else %}not significant{% endif %};
+                  {% if r.significant %}{{ r.significant|length }} site{{ r.significant|length|pluralize }} with P &gt; 0.95 ({% for site, residue, p in r.significant %}{{ site }}{{ residue }}{% if not forloop.last %}, {% endif %}{% endfor %}){% else %}no site with P &gt; 0.95{% endif %}.{% endwith %}{% else %} · {{ t.job.get_status_display|lower }}.{% endif %}
+                  {% if not t.same_tree %}<span class="hint">On the tree of {{ t.tree_label }}, whose branching order differs from this one: its log-likelihoods do not compare with the table above.</span>{% endif %}</li>{% endfor %}
+              </ul>{% else %}<p class="hint">None yet. Choose foreground branches from a hypothesis (a duplication, a change of function or host) in the tree viewer.</p>{% endif %}
+            </div>
+          {% endfor %}
+          </div>
+        </div>
+      {% endif %}{% endfor %}
       </div>
     </section>
   {% endif %}

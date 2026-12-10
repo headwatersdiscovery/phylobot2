@@ -20,11 +20,12 @@ Colours come from `ancestors.PALETTES`; the SVG's own greys are ones the Dark sk
 
 from __future__ import annotations
 
+import dataclasses
 import statistics
 from dataclasses import dataclass, field
 from typing import Any
 
-from phylobot import alignment_map, ancestors, library
+from phylobot import alignment_map, ancestors, library, path_compare
 
 GAP = "-"
 LINE = 60  # residues per site-map line, the usual width of a sequence listing
@@ -108,6 +109,13 @@ class SiteMap:
     def ambiguous(self) -> int:
         """Sites with an alternative at or above the threshold."""
         return sum(1 for t in self.tiles if t.uncertain(self.threshold))
+
+    @property
+    def tops(self) -> str:
+        """Each site's strongest alternative as a whole percentage, for sites that have
+        one ("35 12 ..."): the page's script recounts `ambiguous` from these when the
+        threshold slider moves (library.js `applyThreshold`), without a reload."""
+        return " ".join(str(t.top) for t in self.tiles if t.pp is not None and t.top)
 
     def fasta(self, name: str) -> str:
         wrapped = "\n".join(self.sequence[i : i + LINE] for i in range(0, len(self.sequence), LINE))
@@ -617,6 +625,13 @@ class Frame:
     tracks: list[dict[str, Any]] = field(default_factory=list)
     index: int = 0  # its place on the page
     group: str = ""  # "" for the ancestors' viewers, "m" for the members'
+    # Frames laid out "each alignment separately" scroll together (library.js), as the
+    # mutational path page's viewers do: `locked` takes part; `sync` is, per column, the
+    # first locked frame's column to hold beside it, and `match` the column holding the
+    # same residues (-1 for none), for boxing one site in every frame. None on the first.
+    locked: bool = False
+    sync: list[int] | None = None
+    match: list[int] | None = None
 
     @property
     def json_id(self) -> str:
@@ -660,6 +675,10 @@ class Frame:
             "dim": [r.dim for r in self.rows],
             "palette": palette_stops(palette),
             "threshold": threshold_pct,
+            "locked": self.locked,
+            "sync": self.sync,
+            "match": self.match,
+            "hoverEvents": self.locked,
         }
 
 
@@ -752,11 +771,34 @@ def frames(entries: list[Entry], layout: Layout) -> list[Frame]:
         reference = next((e for e in entries if e.aligner == layout.alignment and e.fits), None)
         if reference is not None:
             return _on_alignment(entries, reference, layout.extant)
-    return _own(entries, layout.extant)
+    return _own(entries, layout.extant, lock=True)
 
 
-def _own(entries: list[Entry], extant: tuple[str, ...], note: str = "") -> list[Frame]:
+def column_sync(
+    alignment: dict[str, str], main: dict[str, str], extant: tuple[str, ...]
+) -> tuple[list[int], list[int]]:
+    """(`Frame.sync`, `Frame.match`) for a frame on `alignment` beside one on `main` (the
+    same sequences). Held to the first extant sequence shown in both where there is one,
+    as the path page holds its viewers (`path_compare.sync_on`); else to the columns most
+    of each column's residues share (`path_compare.sync_columns`)."""
+    width = len(next(iter(alignment.values()), ""))
+    main_width = len(next(iter(main.values()), ""))
+    mapped = alignment_map.majority_columns(alignment, main)
+    match = [mapped.get(column, -1) for column in range(width)]
+    anchor = next((n for n in extant if n in alignment and n in main), None)
+    sync = path_compare.sync_on(alignment[anchor], main[anchor]) if anchor else None
+    if sync is None:
+        sync = path_compare.sync_columns(mapped, width, main_width)
+    return sync, match
+
+
+def _own(
+    entries: list[Entry], extant: tuple[str, ...], note: str = "", lock: bool = False
+) -> list[Frame]:
+    """One frame per alignment, each on its own columns. With `lock`, the frames whose
+    alignment holds the first one's sequences scroll with it (`column_sync`)."""
     out = []
+    main: dict[str, str] | None = None
     for key, label in aligners(entries).items():
         mine = [e for e in entries if e.aligner == key]
         width = len(mine[0].template)
@@ -765,7 +807,18 @@ def _own(entries: list[Entry], extant: tuple[str, ...], note: str = "") -> list[
             _row(e, e.label, list(column_info(e.template, e.dists)), [], sorted(e.marked))
             for e in mine
         ]
-        out.append(Frame(f"{label} alignment · {width} columns", note, "column", width, rows))
+        locked, sync, match = False, None, None
+        if lock and mine[0].fits:
+            if main is None:
+                main, locked = mine[0].alignment, True
+            elif alignment_map.same_sequences(mine[0].alignment, main):
+                sync, match = column_sync(mine[0].alignment, main, extant)
+                locked = True
+        title = f"{label} alignment · {width} columns"
+        out.append(Frame(title, note, "column", width, rows, locked=locked, sync=sync, match=match))
+    # A lone frame has nothing to scroll with.
+    if sum(1 for f in out if f.locked) < 2:
+        out = [dataclasses.replace(f, locked=False, sync=None, match=None) for f in out]
     return out
 
 

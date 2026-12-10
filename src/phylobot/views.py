@@ -50,6 +50,7 @@ from phylobot import (
     codeml,
     codons,
     diagnosis,
+    drafts,
     esr_views,
     eta,
     example_sets,
@@ -78,19 +79,22 @@ from phylobot import (
     results,
     saved_paths,
     searches,
+    selection,
     simulation_views,
     site_settings,
+    skins,
     species_web,
     stages,
     storage,
     trees,
     treeview,
     uncertainty_submit,
+    work_chart,
     work_records,
     worklist,
     workload,
 )
-from phylobot.executors import alignment_count, combination_count, log_name
+from phylobot.executors import alignment_count, as_list, combination_count, log_name
 from phylobot.forms import (
     DEFAULT_MODELS,
     RECONCILED_TREE,
@@ -215,10 +219,20 @@ def copied_inputs(job: Job) -> tuple[str, dict[str, list[tuple[str, bytes]]]]:
 
 def submit(request: HttpRequest) -> HttpResponse:
     limits = limits_for(request.user)
-    from_homologs: dict[str, Any] | None = None  # step 2 filled from a homolog review
-    from_simulation: dict[str, Any] | None = None  # step 2 filled from a simulation
+    from_homologs: dict[str, Any] | None = None  # Sequences filled from a homolog review
+    from_simulation: dict[str, Any] | None = None  # Sequences filled from a simulation
     copy_selected: dict[str, set[str]] | None = None  # model grids of a copied job
-    source = copied_job(request, request.POST.get("from_job") or request.GET.get("from") or "")
+    # A draft (phylobot.drafts): New Job as the user left it, refilled on GET; on POST its
+    # kept uploads stand in for files not uploaded again, and Submit deletes it.
+    asked_draft = request.POST.get("draft") or request.GET.get("draft") or ""
+    draft = drafts.owned(request.user, asked_draft)
+    restored = drafts.load(draft) if draft is not None else None
+    draft_from = ""
+    if restored is not None and request.method != "POST":
+        draft_from = restored.data.get("from_job", "")
+    source = copied_job(
+        request, request.POST.get("from_job") or request.GET.get("from") or draft_from
+    )
     extending = request.POST.get("extend_job") or request.GET.get("extend") or ""
     parent = extended_job(request, extending)
     extension = None
@@ -232,6 +246,8 @@ def submit(request: HttpRequest) -> HttpResponse:
     if request.method == "POST":
         if source is not None:
             _, reuse = copied_inputs(source)
+        if restored is not None:
+            reuse = reuse | restored.reuse
         form = SubmitForm(
             request.POST, request.FILES, limits=limits, reuse=reuse, owner=owner,
             extension=extension,
@@ -254,6 +270,8 @@ def submit(request: HttpRequest) -> HttpResponse:
                     storage.put_bytes(f"{job.storage_prefix}inputs/{filename}", content)
                 alignments.touch(*(form.saved[k] for k in form.cleaned_data["saved_alignments"]))
                 transaction.on_commit(lambda: jobs.enqueue(job))
+            if draft is not None:  # submitted: the draft has become this job
+                drafts.delete(draft)
             return redirect("job_detail", job_id=job.id)
     elif extension is not None:
         assert parent is not None
@@ -268,6 +286,20 @@ def submit(request: HttpRequest) -> HttpResponse:
             "extend_job": parent.id,
         }
         form = SubmitForm(initial=initial, limits=limits, owner=owner, extension=extension)
+    elif restored is not None:
+        if source is not None:
+            _, reuse = copied_inputs(source)
+        reuse = reuse | restored.reuse
+        initial = drafts.initial(restored.data)
+        # Back from Find homologs: the hits chosen there replace the draft's sequences.
+        from_homologs = homolog_views.job_prefill(request)
+        if from_homologs:
+            initial |= {
+                "sequences_text": from_homologs["fasta"],
+                "species_hints": from_homologs["taxids"],
+            }
+        form = SubmitForm(initial=initial, limits=limits, owner=owner)
+        copy_selected = drafts.grids(restored.data)
     elif source is not None:
         fasta, reuse = copied_inputs(source)
         initial, copy_selected = initial_from_job(source.params, source.name, fasta)
@@ -286,6 +318,7 @@ def submit(request: HttpRequest) -> HttpResponse:
             initial = {
                 "sequences_text": from_simulation["fasta"],
                 "simulated_from": f"{from_simulation['job'].id}:{from_simulation['seed']}",
+                "reconcile": False,  # simulated sequences have no species
             }
         # "Use in a new job" on My alignments: that alignment chosen (form: the user's only).
         if chosen := request.GET.getlist("alignment"):
@@ -310,11 +343,18 @@ def submit(request: HttpRequest) -> HttpResponse:
     if not form.is_bound and from_simulation:
         names = sequence_names(from_simulation["fasta"].encode())
     outgroup_checked = set(request.POST.getlist("outgroup"))
+    if not form.is_bound and from_simulation:
+        outgroup_checked = set(from_simulation["outgroup"])  # simulations.true_outgroup
     if not form.is_bound and source is not None:
         fasta_text = str(form.initial.get("sequences_text") or "")
         first = reuse.get("alignment", [("", b"")])[0][1]
         names = sequence_names(fasta_text.encode() if fasta_text else ungapped(first))
         outgroup_checked = set(source.params.get("outgroup") or [])
+    if not form.is_bound and restored is not None:
+        fasta_text = str(form.initial.get("sequences_text") or "")
+        first = reuse.get("alignment", [("", b"")])[0][1]
+        names = sequence_names(fasta_text.encode() if fasta_text else ungapped(first))
+        outgroup_checked = set(restored.data.getlist("outgroup"))
     if not form.is_bound and extension is not None:
         first = extension.fasta or ungapped(extension.alignments[0].content)
         names = sequence_names(first)
@@ -359,12 +399,64 @@ def submit(request: HttpRequest) -> HttpResponse:
         "limits": limits,
         "from_homologs": from_homologs,
         "from_simulation": from_simulation,
+        # Simulated sequences (a replicate, or a draft made from one): nothing to search
+        # homologs for, so that step starts folded.
+        "simulated_input": bool(form["simulated_from"].value()),
         "chosen_alignments": chosen_alignments,
         "examples": example_sets.EXAMPLES,
+        "steps": step_numbers(extension),
+        "draft": draft,
+        "draft_restored": restored if not form.is_bound else None,
+        "draft_saved": draft is not None and request.GET.get("saved") == "1",
+        "draft_gone": bool(asked_draft) and draft is None,
+        "draft_searches": (
+            list(draft.searches.filter(deleted_at__isnull=True)[:3]) if draft is not None else []
+        ),
     }
     if form.is_bound:  # redrawn after an error: the species table as the user left it
         context |= species_context(request)
+    elif restored is not None:  # a draft: the species table as it was saved
+        stored = restored.data.copy()
+        stored["sequences_text"] = str(form.initial.get("sequences_text") or "")
+        context |= species_context(drafts.as_request(request, stored))
     return render(request, "phylobot/submit.html", context)
+
+
+# New Job's numbered steps. Find homologs (2) is a way to fill Sequences (3), so it is
+# left out, and the rest move up, when the sequences can't change (an extension).
+STEPS = ("name", "homologs", "sequences", "alignments", "trees", "ancestors")
+
+
+def step_numbers(extension: Any) -> dict[str, int]:
+    shown = [s for s in STEPS if not (extension is not None and s == "homologs")]
+    return {step: index for index, step in enumerate(shown, 1)}
+
+
+@require_POST
+def save_draft(request: HttpRequest) -> HttpResponse:
+    """New Job's "Save draft", and its way out to Find homologs (`next=homologs`): keep
+    the form as it stands (phylobot.drafts) and go on. Nothing is validated as a job."""
+    user = current_user(request)
+    draft = drafts.owned(user, request.POST.get("draft", ""))
+    try:
+        draft = drafts.save(request, user, draft, limits_for(user).max_upload_bytes)
+    except drafts.DraftError as exc:
+        messages.error(request, f"The draft was not saved. {exc}")
+        target = reverse("submit") + (f"?draft={draft.id}" if draft is not None else "")
+        return redirect(target)
+    if request.POST.get("next") == "homologs":
+        return redirect(f"{reverse('homologs')}?draft={draft.id}")
+    return redirect(f"{reverse('submit')}?draft={draft.id}&saved=1")
+
+
+@require_POST
+def delete_draft(request: HttpRequest, draft_id: str) -> HttpResponse:
+    draft = drafts.owned(request.user, str(draft_id))
+    if draft is None:
+        raise Http404
+    drafts.delete(draft)
+    messages.info(request, f"Deleted the draft “{draft.name or 'Untitled'}”.")
+    return redirect("my_jobs")
 
 
 def can_edit_site_settings(request: HttpRequest) -> bool:
@@ -383,23 +475,35 @@ def work_estimate(request: HttpRequest) -> HttpResponse:
     """How the New Job page's work estimate is made: this server's calibration, example
     jobs, the reference costs, and the viewer's own recent jobs, estimated beside used.
     Open to every user in both modes; the job table never shows other users' jobs."""
-    spu, learned_from = workload.calibration()
+    calibrated = workload.calibration_jobs()
+    spu, learned_from = workload.calibration_of(calibrated)
     finished = (
         Job.objects.for_user(request.user)
-        .filter(status=Job.Status.SUCCEEDED, work_units__gt=0, cpu_seconds__gt=0)
+        .filter(status=Job.Status.SUCCEEDED, cpu_seconds__gt=0)
         .order_by("-finished_at")[:WORK_ESTIMATE_JOBS]
     )
     rows = []
     for job in finished:
-        assert job.work_units and job.cpu_seconds  # filtered above
-        expected = job.work_units * (spu or workload.SECONDS_PER_UNIT)
+        units = workload.job_units(job.params or {}, job.input_size, job.work_units)
+        if not units or not job.cpu_seconds:
+            continue
+        expected = units * (spu or workload.SECONDS_PER_UNIT)
         ratio = job.cpu_seconds / expected
         rows.append({
             "job": job,
+            "units": units,
             "expected": expected,
             "ratio": ratio,
             "outlier": ratio > OUTLIER or ratio < 1 / OUTLIER,
         })  # fmt: skip
+    chart = None
+    if spu:
+        describe = {
+            str(c.job.id): c.job.name or "(unnamed)"
+            for c in calibrated
+            if c.job.owner_id == request.user.id
+        }
+        chart = work_chart.figure(calibrated, spu, describe)
     examples = []
     for size in workload.EXAMPLE_SIZES:
         estimate = workload.estimate(workload.EXAMPLE_PARAMS, size, spu)
@@ -419,6 +523,8 @@ def work_estimate(request: HttpRequest) -> HttpResponse:
         "examples": examples,
         "rows": rows,
         "outlier": OUTLIER,
+        "chart": chart,
+        "within": work_chart.WITHIN,
     }
     return render(request, "phylobot/work_estimate.html", context)
 
@@ -1001,7 +1107,7 @@ def preview(request: HttpRequest) -> HttpResponse:
             raise Http404 from None
         alignment_files = 0  # the inherited are not this job's own
         ticked = list(parent.params.get("candidates") or catalog.all_models())
-        raxml = "raxml" in (parent.params.get("tree_builders") or [])
+        raxml = "raxml" in as_list(parent.params.get("tree_builders"))
         default_set = catalog.is_default_set(ticked, raxml=raxml)
         candidates = None if default_set else catalog.modelfinder_candidates(ticked)
     context = {
@@ -1139,10 +1245,14 @@ def my_jobs(request: HttpRequest) -> HttpResponse:
         "grouped": grouped,
         "group_query": group_query.urlencode(),
         "has_searches": bool(search_rows),
+        "drafts": list(drafts.for_user(request.user)),
+        # Settings -> Display -> Advanced can leave them off in this browser.
         "deleted": [
             (job, job_types.types_of(job.params))
             for job in deleted.order_by("-deleted_at")[:DELETED_SHOWN]
-        ],
+        ]
+        if skins.deleted_jobs(request) == "show"
+        else [],
         "filters": filters,
         "homolog_type": worklist.HOMOLOG,
         "homolog_label": worklist.SEARCH_LABEL,
@@ -1554,6 +1664,8 @@ def job_context(job: Job) -> dict[str, Any]:
         "eta": None if finished else eta.describe(eta.remaining_seconds(job)),
         "combinations": combination_count(job.params),
         "extendable": not extend.refusal(job),
+        # Why not, in the popover of the Extend button a finished job still shows.
+        "extend_refusal": extend.refusal(job),
         "plan": describe(
             job.params,
             len(job.params.get("alignment_labels") or []),
@@ -1571,6 +1683,11 @@ def job_context(job: Job) -> dict[str, Any]:
         "failure": failure(job, keys) if job.status == Job.Status.FAILED else None,
         "resumable": jobs.resumable(job),
         "attempts": attempt_rows(job),
+        # A finished job on a simulated replicate, with ancestors: scored against the
+        # truth (truth_views, asked for once the page has loaded).
+        "truth_possible": job.status == Job.Status.SUCCEEDED
+        and bool(job.params.get("simulated_from"))
+        and job.params.get("stop_after", "ancestors") == "ancestors",
     }
     if LIVE_LOG in keys:
         text = storage.read_bytes(results_prefix + LIVE_LOG).decode(errors="replace")
@@ -1603,6 +1720,9 @@ def job_context(job: Job) -> dict[str, Any]:
             context["combinations"] = len(summary.get("combinations", []))
         context["alignment_results"] = alignment_results(job, summary, files.keys, files)
         context["with_codons"] = any(r.data == "codon" for r in context["alignment_results"])
+        context["any_codeml"] = any(r.codeml for r in context["alignment_results"])
+        if context["any_codeml"]:
+            context |= selection_agreement(context["alignment_results"], files.read, files.keys)
         context |= indel_context(job, summary, files, context["alignment_results"])
     else:
         context["files"] = filelist.folder_listing(own)
@@ -1768,7 +1888,67 @@ def alignment_results(
                     available,
                 )
             )
+    branch_site_views.attach_tests(
+        job,
+        [paml for table in out for paml in table.codeml],
+        summary,
+        available,
+        read,
+        lambda key: f"{tree}?{urlencode({'combination': key})}#branch-site",
+    )
     return out
+
+
+def selection_agreement(
+    tables: list[results.AlignmentResult], read: Any, keys: set[str]
+) -> dict[str, Any]:
+    """Each codeml test on every alignment that ran it (each alignment's first codeml
+    combination), with the sites above 0.95 matched across alignments through the
+    reference sequence's residues (alignment columns differ between aligners), and the
+    aligners whose codon alignments came out identical (then they are one check, not
+    several)."""
+    ran = [(t, t.codeml[0]) for t in tables if t.data == "codon" and t.codeml]
+    if len(ran) < 2:
+        return {}
+    proteins: dict[str, dict[str, str]] = {}
+    cds: dict[str, str] = {}
+    for table, _paml in ran:
+        if f"{table.aligner}/alignment.fasta" in keys:
+            proteins[table.aligner] = ancestors.parse_fasta(
+                read(f"{table.aligner}/alignment.fasta")
+            )
+        if f"{table.aligner}/alignment.cds.fasta" in keys:
+            cds[table.aligner] = read(f"{table.aligner}/alignment.cds.fasta")
+    reference = next((next(iter(rows), "") for rows in proteins.values() if rows), "")
+
+    def residues(aligner: str, columns: list[int]) -> set[str]:
+        row = proteins.get(aligner, {}).get(reference, "")
+        out = set()
+        for column in columns:
+            if 0 < column <= len(row) and row[column - 1] != "-":
+                number = column - row[:column].count("-")
+                out.add(f"{row[column - 1]}{number}")
+        return out
+
+    labels = {t.aligner: t.label for t, _p in ran}
+    groups: dict[str, list[str]] = {}
+    for aligner, text in cds.items():
+        groups.setdefault(text, []).append(labels[aligner])
+    identical = [group for group in groups.values() if len(group) > 1]
+    found = []
+    names = dict.fromkeys(t.result.name for _table, paml in ran for t in paml.tests)
+    for name in names:
+        model = name.rpartition(" vs ")[2]
+        by_alignment = []
+        for table, paml in ran:
+            test = next((t.result for t in paml.tests if t.result.name == name), None)
+            listed = next((s.sites for s in paml.sites if s.model == model), [])
+            columns = [int("".join(c for c in s if c.isdigit())) for s in listed]
+            by_alignment.append((table.label, test, residues(table.aligner, columns)))
+        if (agreed := selection.agreement(name, by_alignment, identical)) is not None:
+            found.append(agreed)
+    return {"selection_agreement": found, "selection_identical": identical,
+            "selection_reference": reference}  # fmt: skip
 
 
 def compare_codon_trees(
@@ -1972,25 +2152,62 @@ def select_ancestor(
     )
 
 
+# The element on a viewer's first page that asks for the viewer itself (first_load).
+FIRST_LOAD = "viewer-first-load"
+
+
+def first_load(request: HttpRequest, job: Job, template: str) -> HttpResponse | None:
+    """A viewer's page without the viewer, saying it is loading, for a browser's
+    navigation; None for anything else.
+
+    A viewer can take seconds to draw, and a browser shows nothing new until the whole
+    page arrives, so the reader cannot tell it is coming. This page arrives at once, under
+    the overlay (_viewer_busy.html, viewer_busy.js), and asks for the viewer through HTMX
+    (_viewer_first_load.html); the view answers that with `HX-Replace-Url`. Requests that
+    are not a browser's navigation (tests, curl) and `full` get the page in one go."""
+    if (
+        request.headers.get("HX-Request")
+        or "full" in request.GET
+        or request.headers.get("Sec-Fetch-Mode") != "navigate"
+    ):
+        return None
+    full = request.GET.copy()
+    full["full"] = "1"
+    context = {
+        "job": job,
+        "loading_url": request.get_full_path(),
+        "full_url": f"{request.path}?{full.urlencode()}",
+        "first_load_id": FIRST_LOAD,
+    }
+    return render(request, template, context)
+
+
 def ancestor_viewer(request: HttpRequest, job_id: str) -> HttpResponse:
     """One ancestral node, site by site, with posterior probabilities (Fig. 5C of the
-    2016 paper). The controls re-request this view; HTMX gets only the viewer part."""
+    2016 paper). The controls re-request this view; HTMX gets only the viewer part.
+    A browser's navigation first gets the page saying "Loading the ancestor…"
+    (`first_load`)."""
     job = get_object_or_404(Job.objects.for_user(request.user), id=job_id)
+    # The + / × buttons are one-off actions: the address bar gets the resulting view,
+    # never the button, so reloading or sharing it does not add or remove again.
+    one_off = "add_extant" in request.GET or "remove_extant" in request.GET
+    if not one_off and (shell := first_load(request, job, "phylobot/ancestors.html")):
+        return shell
     selection = select_ancestor(job, request.GET)
     context: dict[str, Any] = {"job": job, "selection": selection}
     if selection is not None:
         context |= ancestor_context(selection, request.GET)
         context["library_nodes"] = [context["node"]]  # for "Add to library"
     htmx = bool(request.headers.get("HX-Request"))
-    # The + / × buttons are one-off actions: the address bar gets the resulting view,
-    # never the button, so reloading or sharing it does not add or remove again.
-    one_off = "add_extant" in request.GET or "remove_extant" in request.GET
     if selection is not None and one_off and not htmx:
         return redirect(context["canonical_url"])
     template = "_ancestor_viewer.html" if htmx else "ancestors.html"
     response = render(request, f"phylobot/{template}", context)
     if selection is not None and htmx:
-        response["HX-Push-Url"] = context["canonical_url"]
+        # The first load stands in for the page itself: replace its history entry, or
+        # Back would land on the same ancestor again.
+        first = request.headers.get("HX-Trigger") == FIRST_LOAD
+        response["HX-Replace-Url" if first else "HX-Push-Url"] = context["canonical_url"]
     return response
 
 
@@ -2593,9 +2810,15 @@ def ancestor_context(selection: AncestorSelection, query: Any) -> dict[str, Any]
         "aligner": combo["aligner"], "extant": extants, "palette": palette, "lines": lines,
         "altall": f"{altall:g}",
     }  # fmt: skip
+    # The comparison's own controls ride in the address too (and so in its downloads).
+    for key in (analog_views.COMPARE_PARAM, analog_views.TOP_PARAM):
+        if query.get(key):
+            view[key] = query.get(key)
     viewer = reverse("ancestor_viewer", args=[selection.job.id])
     return {
         "canonical_url": f"{viewer}?{urlencode(view, doseq=True)}",
+        # The address's view, for the comparison's downloads: they are what the page shows.
+        "view_query": urlencode(view, doseq=True),
         "tree_url": reverse("tree_viewer", args=[selection.job.id])
         + "?"
         + urlencode({"aligner": combo["aligner"], "combination": combo["key"], "node": node}),
@@ -3216,8 +3439,13 @@ def site_table_workbook(selection: AncestorSelection, query: Any) -> HttpRespons
 
 def tree_viewer(request: HttpRequest, job_id: str) -> HttpResponse:
     """One combination's tree, drawn left to right (phylobot.treeview); ancestral nodes
-    link to the ancestor viewer. Controls re-request this view, as in the ancestor viewer."""
+    link to the ancestor viewer. Controls re-request this view, as in the ancestor viewer.
+    A browser's navigation first gets the page saying "Loading the tree…" (`first_load`)."""
     job = get_object_or_404(Job.objects.for_user(request.user), id=job_id)
+    htmx = bool(request.headers.get("HX-Request"))
+    one_off = "compare_set" in request.GET or "path_clear" in request.GET
+    if not one_off and (shell := first_load(request, job, "phylobot/tree.html")):
+        return shell
     selection = select_ancestor(job, request.GET, requires="tree.nwk")
     context: dict[str, Any] = {"job": job, "selection": selection}
     if selection is not None:
@@ -3352,6 +3580,11 @@ def tree_viewer(request: HttpRequest, job_id: str) -> HttpResponse:
             "clade_border_widths": clade_collapse.BORDER_WIDTHS,
             "analog_note": analog_views.match_note(analog_views.by_clade(selection)),
             "library_highlight_nodes": [highlight] if highlight in linked else [],
+            # "Select Ancestors" (tree_select.js): the ancestors that can be picked, and
+            # for each how many reconstructions "best of each alignment" would add.
+            "selectable": bool(set(selection.node_names) & set(selection.ancestors)),
+            "best_counts": analog_views.best_counts(selection) if selection.ancestors else {},
+            "version_label": ancestors.version_label(selection.version),
             "rooted": rooted,
             "reconciliation": recon,
             "outgroup": job.params.get("outgroup") or [],
@@ -3359,14 +3592,15 @@ def tree_viewer(request: HttpRequest, job_id: str) -> HttpResponse:
             "file_stem": re.sub(r"[^A-Za-z0-9._+-]", "_", f"tree.{tag}.{mode}"),
             "canonical_url": f"{tree_url}?{urlencode(view, doseq=True)}",
         }
-    htmx = bool(request.headers.get("HX-Request"))
-    one_off = "compare_set" in request.GET or "path_clear" in request.GET
     if selection is not None and one_off and not htmx:
         return redirect(context["canonical_url"])
     template = "_tree_viewer.html" if htmx else "tree.html"
     response = render(request, f"phylobot/{template}", context)
     if selection is not None and htmx:
-        response["HX-Push-Url"] = context["canonical_url"]
+        # The first load stands in for the page itself: replace its history entry, or
+        # Back would land on the same tree again.
+        first = request.headers.get("HX-Trigger") == FIRST_LOAD
+        response["HX-Replace-Url" if first else "HX-Push-Url"] = context["canonical_url"]
     return response
 
 

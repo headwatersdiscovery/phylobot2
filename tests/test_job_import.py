@@ -135,6 +135,9 @@ def test_round_trip(client: Client, fake_storage: FakeStorage) -> None:
     assert "imported-banner" in page and "not counted here" in page
     listing = client.get("/jobs/").content.decode()
     assert 'class="badge imported"' in listing and 'id="import-job-open"' in listing
+    # Both carry the hook Settings -> Display -> Advanced hides them by (site.css).
+    assert '<p class="imported-banner" data-imported-mark>' in page
+    assert 'class="badge imported" data-imported-mark' in listing
 
     # Downloaded again, it keeps where it first came from.
     again = json.loads(

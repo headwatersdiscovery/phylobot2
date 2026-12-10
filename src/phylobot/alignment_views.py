@@ -8,7 +8,7 @@ against the job's own alignments, combinations, sequence names and the track reg
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
@@ -20,6 +20,7 @@ from django.urls import reverse
 from phylobot import (
     alignments,
     alignview,
+    ancestor_names,
     ancestors,
     catalog,
     codons,
@@ -30,7 +31,7 @@ from phylobot import (
     results,
     storage,
 )
-from phylobot.models import Alignment, AlignmentTracks, Job
+from phylobot.models import Alignment, AlignmentTracks, Job, Structure
 
 # Colour schemes: key -> menu label (the colours are in alignment.js; legends below).
 SCHEMES = {
@@ -172,15 +173,84 @@ def branch_site_series(
             .order_by("created_at")
         )  # fmt: skip
         tests = [t for t in tests if t.params["branch_site_of"].get("aligner") == source.key]
+    from phylobot import branch_site_views
+
     out = []
+    parents: dict[str, Job | None] = {}
     for test in tests:
         key = f"{test.storage_prefix}results/branch_site/sites.tsv"
         if not manifest.has(test, "branch_site/sites.tsv"):
             continue
         of = test.params.get("branch_site_of") or {}
-        label = f"{of.get('node', '?')} ({of.get('scope', 'branch')})"
+        parent_id = str(of.get("job") or "")
+        if parent_id not in parents:
+            parents[parent_id] = (
+                job if parent_id == str(job.id)
+                else Job.objects.for_user(owner).filter(id=parent_id).first() if parent_id else None
+            )  # fmt: skip
+        parent = parents[parent_id]
+        if parent is not None:
+            fg = branch_site_views.foreground_of(test, parent)
+            label, rows = fg.label, fg.sequences
+        else:
+            label, rows = f"{of.get('node', '?')}, {of.get('scope', 'branch')}", []
+        verdict = branch_site_views.significant(test)
+        if verdict is False:
+            label = f"n.s. · {label}"  # first, so a cut label still says it
         values = alignview.tsv_column(storage.read_bytes(key).decode(), "p_positive", width)
-        out.append(alignview.Series(label, values))
+        out.append(alignview.Series(label, values, dashed=verdict is False, rows=rows))
+    return out
+
+
+POSITIVE_MODELS = ("M2a", "M8")  # the site models with a class above 1 and BEB
+OMEGA_MODELS = ("M8", "M2a", "M3")  # whose mean dN/dS the track draws, in this order
+
+
+@dataclass
+class SiteModelSeries:
+    positive: list[alignview.Series] = field(default_factory=list)
+    omega: list[alignview.Series] = field(default_factory=list)
+    partial: bool = False  # from beb.tsv (jobs before sites.tsv): only sites above 0.5
+
+
+def site_model_series(
+    job: Job, summary: dict[str, Any], source: Source, width: int, keys: set[str]
+) -> SiteModelSeries:
+    """codeml's site models on this alignment, per column: P(dN/dS > 1) for M2a and M8,
+    and one model's mean dN/dS. From codeml/sites.tsv (every column); for jobs before it,
+    beb.tsv, which lists only the sites above 0.5 (the rest are drawn at 0, and the
+    series say so)."""
+    out = SiteModelSeries()
+    combos = [
+        c for c in summary.get("combinations", [])
+        if c.get("aligner") == source.key and f"{c['key']}/codeml/codeml.tsv" in keys
+    ]  # fmt: skip
+    for combo in combos:
+        folder = f"{combo['key']}/codeml"
+        suffix = f" · {combo.get('tree_label', combo['tree'])}" if len(combos) > 1 else ""
+        if f"{folder}/sites.tsv" in keys:
+            rows = alignview.read_rows(read(job, f"{folder}/sites.tsv"))
+            by_model: dict[str, list[dict[str, str]]] = {}
+            for row in rows:
+                by_model.setdefault(row["model"], []).append(row)
+            for model in POSITIVE_MODELS:
+                if model in by_model:
+                    values = alignview.site_values(by_model[model], "p_positive", width)
+                    out.positive.append(alignview.Series(f"{model}{suffix}", values))
+            shown = next((m for m in OMEGA_MODELS if m in by_model), None)
+            if shown is not None:
+                values = alignview.site_values(by_model[shown], "mean_omega", width)
+                out.omega.append(alignview.Series(f"{shown}{suffix}", values))
+        elif f"{folder}/beb.tsv" in keys:
+            rows = alignview.read_rows(read(job, f"{folder}/beb.tsv"))
+            out.partial = True
+            for model in POSITIVE_MODELS:
+                listed = [r for r in rows if r["model"] == model]
+                if listed:
+                    values = alignview.site_values(listed, "p_positive", width, missing=0.0)
+                    out.positive.append(
+                        alignview.Series(f"{model}{suffix} (sites above 0.5)", values)
+                    )
     return out
 
 
@@ -231,9 +301,7 @@ LEGENDS = {
 }  # fmt: skip
 
 
-def track_list(
-    query: Any, available: list[str], remembered: list[str] | None = None
-) -> list[str]:
+def track_list(query: Any, available: list[str], remembered: list[str] | None = None) -> list[str]:
     """The tracks shown (?track=..., in order), after the one-off edits: add_track=<key>,
     remove_track=<i>, track_up=<i>. Unknown and unavailable keys are dropped. A URL that
     names none starts from `remembered` (what the reader last chose for this alignment;
@@ -426,8 +494,19 @@ def viewer_context(
         if any(v != ancestors.ORIGINAL and not ancestors.codeml_model(v) for v in versions):
             offered.append("gap_calls")
     bs_series = branch_site_series(job, request.user, source, width, keys) if source.codon else []
+    sm_series = (
+        site_model_series(job, summary, source, width, keys)
+        if source.codon and summary
+        else SiteModelSeries()
+    )
+    if sm_series.positive:
+        offered.append("codeml_positive")
+    if sm_series.omega:
+        offered.append("codeml_omega")
     if bs_series:
         offered.append("branch_site")
+    if Structure.objects.filter(job=ancestor_names.holder(job)).exists():
+        offered += ["structure_ss", "structure_burial"]
     exporting = query.get("export") == "tracks"
     shown = track_list(query, offered, remembered_tracks(request.user, job, source.key))
     if any(name in query for name in ONE_OFF):
@@ -468,9 +547,40 @@ def viewer_context(
             series, low, high = alignview.gap_shares(masked, width), 0.0, 1.0
         elif key == "branch_site":
             series, low, high = bs_series, 0.0, 1.0
+        elif key == "codeml_positive":
+            series, low, high = sm_series.positive, 0.0, 1.0
+        elif key == "codeml_omega":
+            series, low = sm_series.omega, 0.0
+        elif key in ("structure_ss", "structure_burial"):
+            return structure_track(key)
         if not series:
             return None
-        return alignview.Track(key, kind.label, kind.description, series, low, high)
+        guides = {"branch_site": [0.95], "codeml_positive": [0.95], "codeml_omega": [1.0]}
+        return alignview.Track(key, kind.label, kind.description, series, low, high,
+                               guides=guides.get(key, []))  # fmt: skip
+
+    structure_cache: list[Any] = []
+
+    def structure_track(key: str) -> alignview.Track | None:
+        from phylobot import structure_views  # the structure page imports the viewers
+
+        if not structure_cache:
+            structure_cache.append(structure_views.column_tracks(job, source.key, extant_amino))
+        found = structure_cache[0]
+        if found is None:
+            return None
+        kind = alignview.TRACKS[key]
+        label = f"{kind.label} ({found.label})"
+        if key == "structure_burial":
+            series = [alignview.Series(label, found.rsa)]
+            return alignview.Track(key, label, kind.description, series, 0.0, 1.0)
+        if not any(found.secondary):
+            return None
+        heights = {"H": 1.0, "E": 0.5, "-": 0.0}
+        values = [heights.get(s) for s in found.secondary]
+        text = [s or " " for s in found.secondary]  # one character per column
+        return alignview.Track(key, label, kind.description, [alignview.Series(label, values)],
+                               0.0, 1.0, text, "Secondary structure", True)  # fmt: skip
 
     tracks = []
     for key in wanted:

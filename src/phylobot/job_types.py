@@ -20,6 +20,7 @@ from django.db.models import Case, F, IntegerField, OuterRef, Q, QuerySet, Subqu
 from django.db.models.functions import Lower, NullIf
 from django.http import QueryDict
 
+from phylobot.executors import as_list
 from phylobot.models import Job, Tag
 
 
@@ -171,7 +172,7 @@ def composition(params: dict[str, Any]) -> Composition | None:
     which are described by their type alone."""
     if params.get("simulate") or params.get("branch_site") or params.get("esr"):
         return None
-    alignments = [ALIGNER_LABELS.get(a, a) for a in params.get("aligners") or [] if a != "none"]
+    alignments = [ALIGNER_LABELS.get(a, a) for a in as_list(params.get("aligners")) if a != "none"]
     alignments += [f"your {label}" for label in params.get("alignment_labels") or []]
     models: list[str] = []
     trees: list[str] = []
@@ -183,7 +184,7 @@ def composition(params: dict[str, Any]) -> Composition | None:
         if params.get("codon_modelfinder"):
             models.append("codon ModelFinder")
         models += list(params.get("codon_models") or [])
-        trees = [TREE_LABELS.get(t, t) for t in params.get("tree_builders") or ["iqtree"]
+        trees = [TREE_LABELS.get(t, t) for t in as_list(params.get("tree_builders")) or ["iqtree"]
                  if t != "none"]  # fmt: skip
         trees += [f"your {label}" for label in params.get("tree_labels") or []]
     count = params.get("sequence_count")

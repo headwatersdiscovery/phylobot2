@@ -143,16 +143,27 @@ def test_codeml_section() -> None:
         lambda key, model: f"view?{key}&{model}",
     )  # fmt: skip
     assert result.table.title == "PAML codeml on IQ-TREE · ModelFinder (codon)"
-    m8 = result.table.rows[1]
-    assert m8[0].text == "M8" and m8[4].text == f"{2 * 52 + 2 * 4479.934:.1f}"  # AIC
-    links = dict(m8[-1].links)
+    m7, m8 = result.models
+    assert m8.model == "M8" and m8.aic == pytest.approx(2 * 52 + 2 * 4479.934)
+    assert m8.best and not m7.best  # the lowest AIC
+    links = dict(m8.links)
     assert links["view"] == "view?mafft/iqtree/modelfinder_codon&M8"
     assert links["coding DNA"] == "mafft/iqtree/modelfinder_codon/codeml/M8/ancestors.cds.fasta"
-    assert result.tests == [
+    # How to read each: M8's selected class in words; M7 the null.
+    assert "about 26.3% of sites evolve under positive selection" in " ".join(m8.reading.paragraphs)
+    assert "lowest AIC" in m8.reading.paragraphs[0] and "null model for M8" in " ".join(
+        m7.reading.paragraphs
+    )
+    [test] = result.tests
+    assert test.line == (
         "M7 vs M8: 2ΔlnL = 132.2, p = 2e-29 (χ², 2 df): positive selection supported at 5%."
-    ]
-    assert result.sites[0].startswith("M8: 2 sites with P(dN/dS > 1) > 0.95")
-    assert "4H, 7E" in result.sites[0] and "6V" not in result.sites[0]
+    )
+    # Without M8a the reading says the test is the liberal one and how to check it.
+    assert "tick it on New Job" in " ".join(test.reading.paragraphs)
+    [sites] = result.sites
+    assert sites.line.startswith("M8: 2 sites with P(dN/dS > 1) > 0.95")
+    assert "4H, 7E" in sites.line and "6V" not in sites.line
+    assert "M7 vs M8 is significant" in " ".join(sites.reading.paragraphs)
 
 
 def test_reconciled_combinations_show_duplications_and_losses() -> None:

@@ -14,13 +14,14 @@ joins My alignments flagged `simulated`, a flag no copy loses.
 """
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
 
-from phylobot import ancestors, catalog, job_types, manifest, storage
+from phylobot import ancestors, catalog, job_types, manifest, model_menus, storage
 from phylobot.models import Alignment, Job
 from phylobot.simulate import parse
 from phylobot.simulate.engine import neutral_names
@@ -34,8 +35,11 @@ AMINO_ACIDS = set("ACDEFGHIKLMNPQRSTVWY")
 MATRICES = [m.name for m in catalog.MATRICES]
 RATES = {
     "": "equal rates",
+    "I": "+ invariant sites",
     "G4": "+ gamma (4 categories)",
     "I+G4": "+ invariant sites + gamma",
+    "R": "+ FreeRate",
+    "I+R": "+ invariant sites + FreeRate",
 }
 SHAPE_HELP = {
     "yh": "random joins of lineages (Yule-Harding): the usual choice",
@@ -68,23 +72,116 @@ class TreeChoice:
     key: str  # the combination
     label: str
     path: str  # the tree file under the job's results/: the rooted one if there is one
+    aligner: str = ""  # the alignment menu's value (model_menus.describe)
+    aligner_label: str = ""
+    model_text: str = ""
+    rank: int | None = None  # BIC rank within its alignment and data type
 
 
 def tree_choices(job: Job) -> list[TreeChoice]:
-    """The trees a finished job offers to simulate on: one per combination."""
+    """The trees a finished job offers to simulate on: one per combination, in the
+    viewers' order (each alignment together), for the alignment and model menus."""
     prefix = f"{job.storage_prefix}results/"
     keys = manifest.paths(job)
     if "summary.json" not in keys:
         return []
     summary = json.loads(storage.read_bytes(prefix + "summary.json"))
+    combos = model_menus.ordered(summary)
     choices = []
-    for combo in summary.get("combinations", []):
+    for combo in combos:
         key = combo["key"]
         for name in ("tree.rooted.nwk", "tree.nwk"):
             if f"{key}/{name}" in keys:
-                choices.append(TreeChoice(key, combo.get("label", key), f"{key}/{name}"))
+                d = model_menus.describe(combo, combos)
+                choices.append(
+                    TreeChoice(
+                        key, combo.get("label", key), f"{key}/{name}", d.aligner,
+                        d.aligner_label, d.model_text, d.rank,
+                    )
+                )  # fmt: skip
                 break
     return choices
+
+
+@dataclass(frozen=True)
+class CatalogModel:
+    """The catalog model a re-inference of a simulation fits: the simulation's model
+    structure, its values left to be estimated (owner, 2026-11-26: "same model, refit")."""
+
+    model: str  # a catalog fixed model (catalog.all_fixed_models)
+    simulated: str  # the simulation's structure, values stripped (e.g. LG+F+I+G4)
+    changes: tuple[str, ...]  # how `model` differs from it, in words; () when it is the same
+
+
+def model_structure(substitution: str) -> tuple[str, str, bool, bool, str]:
+    """(matrix, profiles, +F, +I, rate) of an IQ-TREE model string, values ignored; rate
+    is "", "G4" or "R<k>". A MIX{...} of one matrix's C-profiles (fitted_model's form)
+    is read as its profiles, with +F when it has a frequency class."""
+    text = substitution
+    profiles, freqs = "", False
+    if text.startswith("MIX{"):
+        inner, _, rest = text[4:].partition("}+") if "}+" in text else (text[4:-1], "", "")
+        classes = re.findall(r"([\w.]+)\+F(C\d+)pi\d+", inner)
+        if not classes:
+            raise ValueError(f"cannot read the simulation's mixture {substitution[:60]}")
+        matrix, profiles = classes[0]
+        freqs = f"{matrix}+F{{" in inner
+        text = matrix + ("+" + rest if rest else "")
+    parts = [re.sub(r"\{[^}]*\}", "", p) for p in re.split(r"\+(?![^{]*\})", text)]
+    matrix, rest_parts = parts[0], parts[1:]
+    rate = ""
+    for part in rest_parts:
+        if re.fullmatch(r"C\d+", part):
+            profiles = part
+        elif part in ("F", "FO", "FQ"):
+            freqs = True
+        elif part in ("I",):
+            pass
+        elif re.fullmatch(r"G4?", part):
+            rate = "G4"
+        elif re.fullmatch(r"R\d+", part):
+            rate = part
+        else:
+            raise ValueError(f"cannot read the model part +{part}")
+    return matrix, profiles, freqs, "I" in rest_parts, rate
+
+
+def catalog_model(substitution: str) -> CatalogModel:
+    """The catalog's fixed model nearest a simulation's: the same where the catalog has
+    it, else the closest, each difference named (FreeRate's categories to 4, other
+    C-profiles to C20, +I dropped where the catalog lacks it beside +F or a mixture)."""
+    matrix, profiles, freqs, invariant, rate = model_structure(substitution)
+
+    def name(p: str, f: bool, i: bool, r: str) -> str:
+        return (
+            matrix
+            + (f"+{p}" if p else "")
+            + ("+F" if f else "")
+            + ("+I" if i else "")
+            + (f"+{r}" if r else "")
+        )
+
+    simulated = name(profiles, freqs, invariant, rate)
+    catalog_models = set(catalog.all_fixed_models())
+    changes: list[str] = []
+    p, f, i, r = profiles, freqs, invariant, rate
+    if r.startswith("R") and r != "R4":
+        changes.append(f"FreeRate with 4 categories, not {r[1:]}")
+        r = "R4"
+    if p and p != "C20":
+        changes.append(f"C20 site profiles, not {p}")
+        p = "C20"
+    if p and r != "G4":
+        changes.append("gamma rates, as the catalog's mixtures have" if r else "gamma rates added")
+        r = "G4"
+    if name(p, f, i, r) not in catalog_models and i:
+        changes.append("no invariant sites (the catalog has no such model with them)")
+        i = False
+    if name(p, f, i, r) not in catalog_models:
+        raise ValueError(f"the catalog has no model near {simulated}")
+    if matrix not in {m.name for m in catalog.MATRICES}:
+        raise ValueError(f"{matrix} is not a catalog matrix")
+    return CatalogModel(name(p, f, i, r), simulated, tuple(changes))
 
 
 def jobs_with_trees(user: Any, text: str = "") -> QuerySet[Job]:
@@ -270,6 +367,35 @@ def original_names(job: Job) -> dict[str, str]:
         return {}
     lines = storage.read_bytes(key).decode().splitlines()[1:]
     return dict(line.split("\t", 1) for line in lines if "\t" in line)
+
+
+def true_outgroup(job: Job, true_tree: str) -> tuple[list[str], str]:
+    """An outgroup for a job on a replicate (its sim### names), and where it came from:
+    the source job's outgroup, renamed, when the simulation ran on that job's tree; else
+    the smaller side of the true tree's root (the smallest clade there, on a tree whose top
+    joins three), so the job is rooted where the simulation's root is, or next to it.
+    ([], "") when the tree has no root to read."""
+    source = job.params.get("simulation_of") or {}
+    if source.get("kind") == "job" and source.get("job"):
+        found = Job.objects.filter(id=source["job"], owner_id=job.owner_id).first()
+        outgroup = (found.params.get("outgroup") or []) if found is not None else []
+        renamed = {original: simulated for simulated, original in original_names(job).items()}
+        if outgroup and all(name in renamed for name in outgroup):
+            return [renamed[name] for name in outgroup], "the outgroup of the job it simulated on"
+    try:
+        top = load_tree(true_tree).seed_node
+    except Exception:
+        return [], ""
+    sides = [sorted(leaf.taxon.label for leaf in child.leaf_iter()) for child in top.child_nodes()]
+    if len(sides) < 2:
+        return [], ""
+    smallest = min(sides, key=lambda side: (len(side), side))
+    where = (
+        "the smaller side of the true tree's root"
+        if len(sides) == 2
+        else ("the smallest clade at the top of the true tree")
+    )
+    return smallest, where
 
 
 def replicate_input(job: Job, seed: int) -> str:

@@ -502,6 +502,11 @@ class HomologSearch(models.Model):
     copied_from_example = models.CharField(max_length=40, blank=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
     purged_at = models.DateTimeField(null=True, blank=True, help_text="files removed")
+    # The New Job draft this search was started from, or last opened from (phylobot.drafts):
+    # "Use these sequences" goes back to that draft, with its settings.
+    draft = models.ForeignKey(
+        "JobDraft", null=True, blank=True, on_delete=models.SET_NULL, related_name="searches"
+    )
 
     objects = OwnedQuerySet["HomologSearch"].as_manager()
 
@@ -772,3 +777,29 @@ class SiteSettings(models.Model):
 
     def __str__(self) -> str:
         return "Site settings"
+
+
+class JobDraft(models.Model):
+    """New Job as the user left it, not yet submitted (phylobot.drafts): kept so that a
+    trip to Find homologs, or a break, loses nothing. Metadata only: the form's fields and
+    uploads live in object storage (storage_prefix). Not a Job and never billed, so a
+    draft is deleted outright, and when its job is submitted."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="job_drafts"
+    )
+    name = models.CharField(max_length=100, blank=True)
+    sequence_count = models.PositiveIntegerField(default=0)  # for My Jobs' list
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+
+    def __str__(self) -> str:
+        return f"{self.name or 'Draft'} {self.id}"
+
+    @property
+    def storage_prefix(self) -> str:
+        return f"drafts/{self.id}/"

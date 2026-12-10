@@ -234,7 +234,8 @@ class Scatter:
     top: int = TOP
     right_edge: int = SCATTER_W - RIGHT
     bottom_edge: int = SCATTER_H - BOTTOM
-    zero_y: float = 0.0
+    zero_y: float | None = 0.0  # the dashed 0 line; None on a fixed axis (`scatter` unit)
+    x_label: str = "Pendant branch length"
     x_ticks: list[dict[str, Any]] = field(default_factory=list)
     y_ticks: list[dict[str, Any]] = field(default_factory=list)
     series: list[Series] = field(default_factory=list)
@@ -266,6 +267,8 @@ def _log_axis(values: list[float]) -> tuple[float, float, list[float]]:
     ticks = [m * 10.0**e for e in range(a, b + 1) for m in steps]
     lo_t = max(t for t in ticks if t <= lo)
     hi_t = min(t for t in ticks if t >= hi)
+    if hi_t <= lo_t:  # every value on one tick: the axis runs to the next
+        hi_t = min(t for t in ticks if t > lo_t)
     return math.log10(lo_t), math.log10(hi_t), [t for t in ticks if lo_t <= t <= hi_t]
 
 
@@ -296,34 +299,46 @@ def scatter(
     points: dict[str, list[tuple[float, float, str]]],
     lines: dict[str, list[tuple[float, float]]],
     step: float,
+    x_label: str = "Pendant branch length",
+    unit: bool = False,
 ) -> Scatter | None:
     """Per level, one dot per sequence (pendant on a log axis, a signed figure), the
-    quarters' figure as a line over them, and 0 drawn across."""
+    quarters' figure as a line over them, and 0 drawn across. With `unit` the y axis is
+    0 to 1 (a share, such as accuracy), with no 0 line."""
     every = [p for dots in points.values() for p in dots]
     if len(every) < MIN_SCATTER_TIPS:
         return None
-    out = Scatter(key, y_label)
+    out = Scatter(key, y_label, x_label=x_label)
     lo, hi, x_ticks = _log_axis([x for x, _, _ in every])
-    m, y_ticks = _symmetric_axis([y for _, y, _ in every] + [y for ln in lines.values()
-                                                             for _, y in ln], step)  # fmt: skip
     w, h = out.right_edge - out.left, out.bottom_edge - out.top
 
     def x(v: float) -> float:
         v = min(max(math.log10(v) if v > 0 else lo, lo), hi)
         return out.left + (v - lo) / (hi - lo) * w
 
-    def y(v: float) -> float:
-        return out.bottom_edge - (v + m) / (2 * m) * h
+    if unit:
 
-    out.zero_y = y(0)
+        def y(v: float) -> float:
+            return out.bottom_edge - min(max(v, 0.0), 1.0) * h
+
+        out.zero_y = None
+        out.y_ticks = [{"y": y(t / 4), "label": f"{t / 4:g}"} for t in range(5)]
+    else:
+        m, y_ticks = _symmetric_axis([y for _, y, _ in every] + [y for ln in lines.values()
+                                                                 for _, y in ln], step)  # fmt: skip
+
+        def y(v: float) -> float:
+            return out.bottom_edge - (v + m) / (2 * m) * h
+
+        out.zero_y = y(0)
+        out.y_ticks = [{"y": y(t), "label": _number(t)} for t in y_ticks]
     out.x_ticks = [{"x": x(t), "label": _length(t)} for t in x_ticks]
-    out.y_ticks = [{"y": y(t), "label": _number(t)} for t in y_ticks]
     for level in points:
         dots = [Dot(round(x(px), 1), round(y(py), 1), title) for px, py, title in points[level]]
         line = " ".join(f"{'M' if i == 0 else 'L'}{x(px):.1f},{y(py):.1f}"
                         for i, (px, py) in enumerate(lines.get(level, [])))  # fmt: skip
         legend = out.top + 12 + 20 * len(out.series)
-        out.series.append(Series(level, COLOURS[level], dots, line, legend))
+        out.series.append(Series(level, COLOURS.get(level, COLOURS["e0"]), dots, line, legend))
     return out
 
 

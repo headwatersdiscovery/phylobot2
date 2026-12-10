@@ -9,6 +9,7 @@ import pytest
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
+from django.utils import timezone
 
 from phylobot import (
     analogs,
@@ -135,6 +136,26 @@ def test_extend_sits_in_the_workflow(client: Client, fake_storage: FakeStorage) 
     assert 'class="head-action" href="/jobs/new/?extend=' not in page  # moved from the header
 
 
+def test_a_job_that_cannot_be_extended_still_draws_the_button(
+    client: Client, fake_storage: FakeStorage
+) -> None:
+    """A finished job that can't be extended (here an imported one) draws the same Extend
+    button in the same place; clicking it opens a popover with extend.refusal's reason
+    (help.js) instead of opening New Job."""
+    job = finished(fake_storage)
+    Job.objects.filter(id=job.id).update(imported_at=timezone.now())
+    page = client.get(f"/jobs/{job.id}/").content.decode()
+    panel = page[
+        page.index('id="job-stages"') : page.index("</details>", page.index('id="job-stages"'))
+    ]
+    assert "?extend=" not in page
+    assert '<a class="button extend-refused" href="#help-extend-refused"' in panel
+    assert 'data-help-click="help-extend-refused"' in panel
+    assert '<span class="help-popover" popover id="help-extend-refused">' in panel
+    assert "results were not computed here, so it can" in panel
+    assert panel.index("</svg>") < panel.index("extend-refused") < panel.index('class="job-plan"')
+
+
 def test_nothing_to_add_is_refused(client: Client, fake_storage: FakeStorage) -> None:
     parent = finished(fake_storage)
     response = submit(client, parent, aligners=["mafft"], run_trees="")
@@ -166,7 +187,10 @@ def test_only_finished_alignment_jobs_of_your_own(
         assert submit(client, job).status_code == 404
     assert client.get("/jobs/new/?extend=not-a-uuid").status_code == 404
     page = client.get(f"/jobs/{cases[1].id}/").content.decode()
-    assert "?extend=" not in page  # no button where it cannot work
+    assert "?extend=" not in page  # no link where it cannot work...
+    assert "its species tree is resolved from" in page  # ...but a button that says why
+    running_page = client.get(f"/jobs/{running.id}/").content.decode()
+    assert "?extend=" not in running_page and "extend-refused" not in running_page
     assert (
         f"?extend={finished(fake_storage).id}"
         in client.get(f"/jobs/{Job.objects.latest('created_at').id}/").content.decode()
@@ -364,7 +388,9 @@ def test_deleting_the_parent_warns_and_the_extension_says_what_it_lost(
     assert found.lost and [c["aligner"] for c in found.summary["combinations"]] == ["muscle"]
     page = re.sub(r"\s+", " ", client.get(f"/jobs/{child.id}/").content.decode())
     assert "The job this one extends was deleted" in page
-    assert "can't be extended" not in page and "?extend=" not in page
+    assert "?extend=" not in page  # drawn, but its click explains instead
+    assert 'data-help-click="help-extend-refused"' in page
+    assert "its results are incomplete" in page
     assert "incomplete" in extend.refusal(child)
 
 

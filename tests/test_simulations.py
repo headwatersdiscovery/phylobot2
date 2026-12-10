@@ -11,9 +11,9 @@ import pytest
 from django.contrib.auth.models import User
 from django.test import Client
 
-from phylobot import alignments, filelist, jobs, simulations
+from phylobot import alignments, drafts, filelist, jobs, simulations
 from phylobot.executors import build_params, expected_tasks
-from phylobot.models import Alignment, Job
+from phylobot.models import Alignment, Job, JobDraft
 from phylobot.modes import local_user
 from phylobot.simulate import parse
 from tests.conftest import FakeStorage
@@ -189,11 +189,16 @@ def test_job_page_and_use_in_a_new_job(client: Client, fake_storage: FakeStorage
     page = client.get(f"/jobs/{job.id}/").content.decode()
     assert "Simulated Replicates" in page and "Duplicate and run again" not in page
     assert client.get("/jobs/new/", {"from": str(job.id)}).status_code == 404
-    assert f"/jobs/new/?simulation={job.id}&amp;replicate=6" in page
+    # "Reconstruct From Sequences Alone": New Job with the replicate's sequences only.
+    assert re.search(
+        rf'name="simulation" value="{job.id}"><input type="hidden" name="replicate" value="6">',
+        page,
+    )
+    assert ">Reconstruct From Sequences Alone</button>" in page
     assert "true_alignment.fasta" in page and "View alignment" in page
 
     new = client.get("/jobs/new/", {"simulation": str(job.id), "replicate": "6"}).content.decode()
-    assert "Step 2 holds replicate 6" in new and "&gt;sim001" in new
+    assert "Step 3 holds replicate 6" in new and "&gt;sim001" in new
     assert f'name="simulated_from" value="{job.id}:6"' in new
     response = client.post("/jobs/new/", {
         "sequences_text": ">sim001\nMKLAAAAAAAA\n>sim002\nMQLAAAAAAAA\n>sim003\nMKQLAAAAAAA\n"
@@ -284,3 +289,309 @@ def test_my_simulations_sort_and_search(client: Client) -> None:
     page = client.get("/simulations/").content.decode()
     assert 'id="simulations-table"' in page and 'data-table-search="simulations-table"' in page
     assert '<button type="button" class="sort">Submitted</button>' in page
+
+
+def ranked_job(fake_storage: FakeStorage) -> Job:
+    """MAFFT with protein models (WAG+G4 best, LG+G4 2) and a codon one (its own rank 1),
+    and MUSCLE with one protein model; MUSCLE's has no ancestors."""
+    job = Job.objects.create(owner=local_user(), name="ranked", params={})
+    assert jobs.mark(job.id, Job.Status.RUNNING) and jobs.mark(job.id, Job.Status.SUCCEEDED)
+    prefix = f"jobs/{job.id}/results/"
+    rows = [("mafft", "LG+G4", "amino", 2), ("mafft", "WAG+G4", "amino", 1),
+            ("mafft", "GY+F3X4+G4", "codon", 1), ("muscle", "JTT+G4", "amino", 1)]  # fmt: skip
+    combos = []
+    for aligner, model, data, rank in rows:
+        key = f"{aligner}/iqtree/{model}"
+        combos.append({"key": key, "aligner": aligner, "tree": "iqtree", "model": model,
+                       "aligner_label": aligner.upper(), "model_label": model, "data": data,
+                       "label": f"{aligner.upper()} · IQ-TREE · {model}", "rank_bic": rank,
+                       "fit": {"model": model}})  # fmt: skip
+        fake_storage.objects[f"{prefix}{key}/tree.rooted.nwk"] = ROOTED.encode()
+        if aligner == "mafft":
+            fake_storage.objects[f"{prefix}{key}/ancestors.fasta"] = (
+                b">Node1\nMKLV\n>Node2\nMKLA\n>Node3\nMKLW\n"
+            )
+    summary = {"primary": "mafft/iqtree/WAG+G4", "combinations": combos}
+    fake_storage.objects[prefix + "summary.json"] = json.dumps(summary).encode()
+    return job
+
+
+@pytest.mark.django_db
+def test_tree_by_alignment_then_model(client: Client, fake_storage: FakeStorage) -> None:
+    """The tree is chosen as on the ESR page: an alignment (protein and codon apart, as
+    BIC ranks them), then its models with the best by BIC first, marked and chosen."""
+    source = ranked_job(fake_storage)
+    url = "/simulations/trees/"
+    page = client.get(url, {"job": str(source.id)}).content.decode()
+    aligners = page.split('name="sim_aligner"', 1)[1].split("</select>", 1)[0]
+    assert re.findall(r'<option value="([^"]+)"', aligners) == [
+        "mafft/amino", "mafft/codon", "muscle/amino",
+    ]  # fmt: skip
+    assert '<option value="mafft/amino" selected>MAFFT · protein</option>' in aligners
+    models = page.split('name="combination"', 1)[1].split("</select>", 1)[0]
+    assert re.findall(r'<option value="([^"]+)"', models) == [
+        "mafft/iqtree/WAG+G4", "mafft/iqtree/LG+G4",
+    ]  # fmt: skip
+    assert 'value="mafft/iqtree/WAG+G4" selected>★ WAG+G4 (best fit by BIC)' in models
+    assert "LG+G4 · BIC rank 2" in models and "best-fitting model" in page
+    assert '<option value="Node2"' in page  # the chosen tree's ancestors
+    # Another alignment: its own best, and the ancestor menu follows the tree.
+    muscle = client.get(url, {"job": str(source.id), "sim_aligner": "muscle/amino"})
+    text = muscle.content.decode()
+    assert 'value="muscle/iqtree/JTT+G4" selected>★ JTT+G4' in text
+    assert "this tree has no ancestors" in text
+    # A model asked for keeps its alignment, and is not marked best.
+    lg = client.get(url, {"job": str(source.id), "combination": "mafft/iqtree/LG+G4"})
+    assert 'value="mafft/iqtree/LG+G4" selected>LG+G4 · BIC rank 2' in lg.content.decode()
+    assert "best-fitting model" not in lg.content.decode()
+
+
+FITTED = Path(__file__).parent / "fixtures" / "iqtree" / "model_parameters"
+
+
+def submitted_model(client: Client, **changes: Any) -> tuple[int, str]:
+    """(status, the queued spec's substitution or the page's errors)."""
+    before = set(Job.objects.values_list("id", flat=True))
+    response = client.post("/simulations/", form(**changes))
+    if response.status_code != 302:
+        errors = re.findall(r"<p>(Substitution model[^<]*|[^<]*fill in every value[^<]*)</p>",
+                            response.content.decode())  # fmt: skip
+        return response.status_code, " ".join(errors)
+    job = Job.objects.exclude(id__in=before).get()
+    return 302, job.params["spec"]["model"]["substitution"]
+
+
+@pytest.mark.django_db
+def test_the_model_menus_and_values(client: Client, fake_storage: FakeStorage) -> None:
+    """Section 4: site profiles, given frequencies and FreeRate, written as one AliSim
+    model with every value fixed (phylobot.fitted_model)."""
+    page = client.get("/simulations/").content.decode()
+    assert (
+        "The Job&#x27;s Fitted Model Settings" in page or "The Job's Fitted Model Settings" in page
+    )
+    assert '<option value="C20">C20: 20 site profiles</option>' in page
+    assert 'name="weight_60"' in page and 'data-show-upto="profiles" data-index="20"' in page
+    assert 'name="freq_V"' in page and 'name="free_rate_10"' in page
+
+    assert submitted_model(client, profiles="C20") == (302, "LG+C20+G4{0.5}")
+    freqs = {f"freq_{a}": 0.05 for a in "ARNDCQEGHILKMFPSTWYV"}
+    status, model = submitted_model(client, frequencies="given", **freqs)
+    assert status == 302 and model.startswith("LG+F{0.05,") and model.endswith("+G4{0.5}")
+    # C20 with a +F class and given weights: MIX{...}, the +F class first.
+    weights = {f"weight_{k}": 0.1 if k == 0 else 0.045 for k in range(21)}
+    status, model = submitted_model(client, profiles="C20", profile_weights="given",
+                                    frequencies="given", **freqs, **weights)  # fmt: skip
+    assert status == 302 and model.startswith("MIX{LG+F{0.05,") and model.count(":1:") == 21
+    # FreeRate with invariant sites.
+    rates = {"free_categories": 2, "free_weight_1": 0.4, "free_rate_1": 0.5,
+             "free_weight_2": 0.5, "free_rate_2": 1.5}  # fmt: skip
+    assert submitted_model(client, rate="I+R", **rates) == (
+        302, "LG+I{0.1}+R2{0.4,0.5,0.5,1.5}",
+    )  # fmt: skip
+    # Missing values are asked for; a +F class needs every class's weight.
+    status, errors = submitted_model(client, profiles="C20", profile_weights="given")
+    assert status == 200 and "Class weights: fill in every value" in errors
+    status, errors = submitted_model(client, profiles="C20", frequencies="given", **freqs)
+    assert status == 200 and "needs every class" in errors
+
+
+def store_parameters(fake_storage: FakeStorage, job: Job, fixture: str) -> None:
+    key = f"jobs/{job.id}/results/{COMBO}/model_parameters.txt"
+    fake_storage.objects[key] = (FITTED / f"{fixture}.txt").read_bytes()
+
+
+@pytest.mark.django_db
+def test_the_jobs_fitted_model_settings(client: Client, fake_storage: FakeStorage) -> None:
+    """The button's answer: the form values for the model the job fitted on that tree,
+    every value from model_parameters.txt; and they make the same model when posted."""
+    source = finished_job(fake_storage)
+    store_parameters(fake_storage, source, "LG+C20+F+G4")
+    url = "/simulations/fitted-model/"
+    answer = client.get(url, {"job": str(source.id), "combination": COMBO}).json()
+    values = answer["values"]
+    assert answer["exact"] and "every value as IQ-TREE fitted it" in answer["note"]
+    assert (values["matrix"], values["profiles"], values["frequencies"]) == ("LG", "C20", "given")
+    assert values["profile_weights"] == "given" and values["weight_0"] == "0.6372"
+    assert values["weight_19"] == "0" and values["rate"] == "G4" and values["alpha"] == "0.6709"
+    assert values["freq_A"] == "0.0575"
+    # Posting those values queues the job's own model.
+    data = form(tree_source="job", job=source.id, combination=COMBO, root_source="random",
+                **values)  # fmt: skip
+    assert client.post("/simulations/", data).status_code == 302
+    queued = Job.objects.filter(params__simulate=True).latest("created_at")
+    assert queued.params["spec"]["model"]["substitution"] == answer["model"]
+    assert answer["model"].startswith("MIX{LG+F{")
+
+    store_parameters(fake_storage, source, "JTT+I+R3")
+    values = client.get(url, {"job": str(source.id), "combination": COMBO}).json()["values"]
+    assert (values["rate"], values["free_categories"], values["free_rate_3"]) == (
+        "I+R",
+        "3",
+        "3.1733",
+    )
+    # Not the user's job, or not one of its trees.
+    assert "error" in client.get(url, {"job": str(source.id), "combination": "x/y/z"}).json()
+    assert "error" in client.get(url, {"job": "nonsense"}).json()
+
+
+@pytest.mark.django_db
+def test_fitted_settings_of_a_job_from_before(client: Client, fake_storage: FakeStorage) -> None:
+    """A job from before model_parameters.txt: the model's parts from its name, +F counted
+    from its alignment, the rest defaults, and the note says which."""
+    source = finished_job(fake_storage)
+    prefix = f"jobs/{source.id}/results/{COMBO}/"
+    fake_storage.objects[prefix + "model.txt"] = b"LG+F+I+G4\n"
+    fake_storage.objects[prefix + "alignment.fasta"] = b">a\nAARN-\n>b\nAXRC\n"
+    answer = client.get("/simulations/fitted-model/",
+                        {"job": str(source.id), "combination": COMBO}).json()  # fmt: skip
+    assert not answer["exact"] and "ran before PhyloBot kept its fitted values" in answer["note"]
+    assert "the gamma shape" in answer["note"] and "proportion of invariant sites" in answer["note"]
+    assert "counted from its alignment" in answer["note"]
+    values = answer["values"]
+    assert (values["frequencies"], values["freq_A"], values["freq_R"]) == (
+        "given",
+        "0.4286",
+        "0.2857",
+    )
+    assert values["rate"] == "I+G4"
+    # A mixture's +F class cannot be kept without its weight: said, and left out.
+    fake_storage.objects[prefix + "model.txt"] = b"LG+C20+F+G4\n"
+    answer = client.get("/simulations/fitted-model/",
+                        {"job": str(source.id), "combination": COMBO}).json()  # fmt: skip
+    assert "the +F class (left out)" in answer["note"] and answer["values"]["frequencies"] == ""
+    assert answer["model"] == "LG+C20+G4{1}"
+
+
+@pytest.mark.parametrize(
+    ("simulated", "model", "changes"),
+    [
+        ("LG+C20+G4{1}", "LG+C20+G4", ()),
+        ("LG+G4{0.5}", "LG+G4", ()),
+        ("WAG", "WAG", ()),
+        ("LG+I{0.1}+G4{0.5}", "LG+I+G4", ()),
+        ("JTT+I{0.05}+R3{0.3,0.2,0.4,0.8,0.25,3}", "JTT+I+R4", ("FreeRate with 4",)),
+        ("LG+C60+G4{0.5}", "LG+C20+G4", ("C20 site profiles, not C60",)),
+        ("LG+F{" + ",".join(["0.05"] * 20) + "}+I{0.05}+G4{1.2}", "LG+F+G4", ("no invariant",)),
+        ("MIX{LG+F{" + ",".join(["0.05"] * 20) + "}:1:0.6,LG+FC20pi1:1:0.4}+G4{0.67}",
+         "LG+C20+F+G4", ()),
+        ("MIX{LG+FC20pi1:1:0.5,LG+FC20pi2:1:0.5}+G4{0.4}", "LG+C20+G4", ()),
+        ("LG+C20", "LG+C20+G4", ("gamma rates added",)),
+    ],
+)  # fmt: skip
+def test_the_catalog_model_a_reconstruction_fits(
+    simulated: str, model: str, changes: tuple[str, ...]
+) -> None:
+    """Same model, refit (owner, 2026-11-26): the simulation's structure from the catalog,
+    the nearest where the catalog lacks it, each difference named."""
+    found = simulations.catalog_model(simulated)
+    assert found.model == model
+    assert len(found.changes) == len(changes)
+    for said, expected in zip(found.changes, changes, strict=True):
+        assert said.startswith(expected)
+
+
+def realistic_replicate(fake_storage: FakeStorage, job: Job, seed: int) -> None:
+    """Five sequences with indels and a rooted true tree with labelled internal nodes, as
+    AliSim writes them."""
+    folder = f"jobs/{job.id}/results/replicates/{seed}/"
+    aligned = {"sim001": "MKLV-AW", "sim002": "MKLVQAW", "sim003": "MRL--AW",
+               "sim004": "MRLIQSW", "sim005": "MKLIQSW"}  # fmt: skip
+    fake_storage.objects[folder + "true_alignment.fasta"] = "".join(
+        f">{n}\n{s}\n" for n, s in aligned.items()
+    ).encode()
+    fake_storage.objects[folder + "input.fasta"] = "".join(
+        f">{n}\n{s.replace('-', '')}\n" for n, s in aligned.items()
+    ).encode()
+    fake_storage.objects[folder + "true_tree.nwk"] = (
+        b"((sim001:0.1,sim002:0.2)Node2:0.1,(sim003:0.3,(sim004:0.1,sim005:0.1)Node4:0.2)"
+        b"Node3:0.1)Node1;\n"
+    )
+
+
+@pytest.mark.django_db
+def test_reconstruct_a_replicate(client: Client, fake_storage: FakeStorage) -> None:
+    """The "Reconstruct Ancestors" button: New Job prepared as a draft with the true
+    alignment and tree, the simulation's model as the one fixed model, no tree search; as
+    submitted, a job marked simulated and linked to the replicate."""
+    job = finished_simulation(fake_storage)
+    spec = dict(job.params["spec"], model={"substitution": "LG+C20+G4{0.7}"})
+    job.params = dict(job.params, spec=spec)
+    job.save()
+    realistic_replicate(fake_storage, job, 6)
+    page = client.get(f"/jobs/{job.id}/").content.decode()
+    assert f'action="/simulations/{job.id}/reconstruct/6/"' in page
+    assert ">Reconstruct Under Simulated Conditions</button>" in page
+
+    response = client.post(f"/simulations/{job.id}/reconstruct/6/")
+    draft = JobDraft.objects.get()
+    assert response.status_code == 302 and response["Location"] == f"/jobs/new/?draft={draft.id}"
+    new = client.get(response["Location"]).content.decode()
+    assert "set to reconstruct it" in new and "LG+C20+G4 fitted" in new
+    # The true alignment and tree kept as the user's own, said in steps 4 and 5.
+    assert "Kept: true alignment" in new
+    assert "Kept: true tree" in new and "no tree search runs" in new
+    # The outgroup: a random tree's smaller side of the root.
+    assert "Outgroup: sim001, sim002 (the smaller side of the true tree" in new
+    for name in ("sim001", "sim002"):
+        assert re.search(rf'name="outgroup" value="{name}"\s+checked', new)
+    assert not re.search(r'name="outgroup" value="sim003"\s+checked', new)
+    # Not for simulated data: reconciliation, and the homolog search (folded).
+    assert '<input type="checkbox" name="reconcile" id="id_reconcile">' in new
+    assert 'id="step-homologs-body" hidden' in new
+
+    # Submit the draft as it stands.
+    restored = drafts.load(draft)
+    data = {k: restored.data.getlist(k) for k in restored.data} | {"draft": str(draft.id)}
+    submitted = client.post("/jobs/new/", data)
+    assert submitted.status_code == 302, submitted.content.decode()[-3000:]
+    analysis = Job.objects.exclude(id=job.id).get()
+    params = analysis.params
+    assert params["models"] == ["LG+C20+G4"] and params["fixed_models"] is True
+    assert params["modelfinder"] is False and params["tree_builders"] == ["none"]
+    assert params["aligners"] == ["none"]  # a random tree: no job's aligner to tick
+    assert params["alignment_labels"] == ["true alignment"]  # so every label says so
+    assert params["outgroup"] == ["sim001", "sim002"] and not params.get("reconcile")
+    assert params["tree_labels"] == ["true tree"] and params["stop_after"] == "ancestors"
+    assert params["simulated"] is True and params["simulated_from"]["seed"] == 6
+    inputs = f"jobs/{analysis.id}/inputs/"
+    assert b"MKLV-AW" in fake_storage.objects[inputs + "alignment1.fasta"]  # the true one
+    assert b"Node4" in fake_storage.objects[inputs + "tree1.nwk"]
+    assert not JobDraft.objects.exists()  # Submit deletes the draft
+
+    # Only a finished simulation of the user's, and one of its seeds.
+    assert client.post(f"/simulations/{job.id}/reconstruct/99/").status_code == 404
+    assert client.get(f"/simulations/{job.id}/reconstruct/6/").status_code == 405
+
+
+@pytest.mark.django_db
+def test_reconstruct_a_simulation_on_a_jobs_tree(client: Client, fake_storage: FakeStorage) -> None:
+    """On a job's tree: that job's aligner ticked beside the true alignment, and its
+    outgroup, renamed to the simulated names."""
+    source = finished_job(fake_storage)
+    source.params = dict(source.params, outgroup=["c", "d"])
+    source.save()
+    job = finished_simulation(fake_storage)
+    job.params = dict(job.params, simulation_of={"kind": "job", "job": str(source.id),
+                      "combination": COMBO, "label": "ime2"})  # fmt: skip
+    job.save()
+    realistic_replicate(fake_storage, job, 5)
+    fake_storage.objects[f"jobs/{job.id}/inputs/names.tsv"] = (
+        b"simulated\toriginal\nsim001\ta\nsim002\tb\nsim003\tc\nsim004\td\nsim005\te\n"
+    )
+    response = client.post(f"/simulations/{job.id}/reconstruct/5/")
+    new = client.get(response["Location"]).content.decode()
+    assert re.search(r'name="aligners" value="mafft"[^>]*checked', new)
+    assert "and MAFFT&#x27;s alignment of its sequences" in new or "and MAFFT's alignment" in new
+    assert "Outgroup: sim003, sim004 (the outgroup of the job it simulated on)" in new
+
+
+@pytest.mark.django_db
+def test_from_sequences_alone_ticks_an_outgroup(client: Client, fake_storage: FakeStorage) -> None:
+    job = finished_simulation(fake_storage)
+    realistic_replicate(fake_storage, job, 6)
+    page = client.get("/jobs/new/", {"simulation": str(job.id), "replicate": "6"}).content.decode()
+    assert "The outgroup is" in page and "ticked for you" in page
+    for name in ("sim001", "sim002"):
+        assert re.search(rf'name="outgroup" value="{name}"\s+checked', page)
+    assert '<input type="checkbox" name="reconcile" id="id_reconcile">' in page
+    assert 'id="step-homologs-body" hidden' in page

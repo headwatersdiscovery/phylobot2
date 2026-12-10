@@ -30,9 +30,14 @@
     } else if (target.matches("[data-look]")) {
       // The backdrop's style, speed and density: each menu names the attribute it sets
       // and the cookie that remembers it, so adding a dial needs no change here.
-      root.dataset[target.dataset.attr] = target.value;
-      remember(target.dataset.cookie, target.value);
-      if (target.dataset.cookie === "phylobot_backdrop") preference = target.value;
+      // A checkbox names its two values (data-on, data-off) instead.
+      const value =
+        target.type === "checkbox"
+          ? target.checked ? target.dataset.on : target.dataset.off
+          : target.value;
+      root.dataset[target.dataset.attr] = value;
+      remember(target.dataset.cookie, value);
+      if (target.dataset.cookie === "phylobot_backdrop") preference = value;
     }
   });
 })();

@@ -46,7 +46,7 @@ SOURCES = {
         label="EBI (UniProt databases)",
         databases=ebi.DATABASES,
         default="uniref90",
-        note="UniProt taxonomy and annotation; slow when busy (Ime2: 16 min).",
+        note="UniProt taxonomy and annotation; slow when busy (16 min for a 645-residue query).",
         local_only=False,
         max_in_flight=25,
         poll_seconds=ebi.POLL_SECONDS,
@@ -60,7 +60,7 @@ SOURCES = {
         label="NCBI",
         databases=ncbi.DATABASES,
         default="clustered_nr",
-        note="Fast (Ime2: under a minute); NCBI limits heavy use, so local mode only.",
+        note="Fast (under a minute for a 645-residue query); NCBI limits heavy use, so local mode only.",
         local_only=True,
         max_in_flight=1,
         poll_seconds=ncbi.POLL_SECONDS,
@@ -84,11 +84,11 @@ class About:
 
 
 # Keyed "service:database", as the search form's choices. Keep one entry per database
-# (tested). Timings: Ime2 (645 aa), 2026-09-29.
+# (tested). Timings: one 645-residue query, 2026-09-29.
 ABOUT = {
     "ebi:uniref90": About(
         "slow",
-        "Ime2: 16 min",
+        "measured: 16 min for a 645-residue query",
         "UniProt clustered at 90% identity (121 million clusters). Best taxonomy and "
         "annotation for reviewing hits. Recommended when you can wait.",
     ),
@@ -106,7 +106,7 @@ ABOUT = {
     ),
     "ncbi:clustered_nr": About(
         "fast",
-        "Ime2: 39 s and 61 s",
+        "measured: 39 s and 61 s for a 645-residue query",
         "NCBI's non-redundant proteins, clustered (the largest choice). No UniProt "
         "annotation. Offered only when PhyloBot runs on your own machine.",
     ),

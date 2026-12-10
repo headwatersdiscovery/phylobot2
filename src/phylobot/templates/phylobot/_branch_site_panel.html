@@ -1,7 +1,7 @@
 {# The branch-site test (phylobot.branch_site_views), inside the tree viewer's GET form: #}
 {# the foreground menus re-draw the tree; the button posts to #branch-site-form (tree.html). #}
 {% with p=bs_panel %}{% if p.available %}
-<section class="path-section branch-site-section">
+<section class="path-section branch-site-section" id="branch-site">
   <h2>Test for Positive Selection (Branch-Site)</h2>
   <p class="hint">codeml's branch-site test (Model A against its null; Zhang, Nielsen &amp; Yang
     2005) asks whether some codons evolved under positive selection (dN/dS &gt; 1) on the
@@ -13,6 +13,12 @@
   <p class="hint">The test uses this tree's branching order and the codon alignment: codeml
     re-estimates every branch length under its own codon model, so the model above does not
     affect it.</p>
+  {% if p.beside_site_models %}<p class="hint">codeml's site models (on the job page) ran on this tree too, so
+    the test's result will sit beside them there, and its log-likelihoods compare with theirs.</p>
+  {% elif p.beside_site_models is False %}<p class="hint"><strong>codeml's site models ran on another tree</strong>
+    ({% for label, url in p.site_model_trees %}<a href="{{ url }}">{{ label }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}),
+    whose branching order differs from this one. A test here stands on its own; to compare it with M1a, M2a, M7
+    and M8, test on that tree.</p>{% endif %}
   <div class="viewer-controls">
     <label>Foreground node
       <select name="fg"><option value="">choose…</option>

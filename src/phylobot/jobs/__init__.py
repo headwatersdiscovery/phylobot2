@@ -25,7 +25,6 @@ Rules that hold for any backend:
 
 import logging
 import uuid
-
 from collections.abc import Collection
 from datetime import timedelta
 from typing import Any

@@ -83,7 +83,7 @@ def refusal(job: Job) -> str:
     if job.status != Job.Status.SUCCEEDED:
         return "Only a job that finished can be extended."
     if mode(job) == RESULTS:
-        if params.get("reconcile") or "generax" in (params.get("tree_builders") or []):
+        if params.get("reconcile") or "generax" in executors.as_list(params.get("tree_builders")):
             return (
                 "A reconciled job can't be extended: its species tree is resolved from "
                 "every tree, so new alignments would change its results."
@@ -160,7 +160,8 @@ def counts(job: Job) -> tuple[list[str], int]:
     labels = job.params.get("alignment_labels") or []
     read = [str(k) for k in (job.params.get("inherits") or {}).get("alignments") or []]
     inherited = [k for k in keys if k != PROVIDED] + [k for k in read if not k.startswith(PROVIDED)]
-    ran = [a for a in job.params.get("aligners") or [] if a not in ("none", *inherited)]
+    aligners = executors.as_list(job.params.get("aligners"))
+    ran = [a for a in aligners if a not in ("none", *inherited)]
     own = sum(1 for k in keys if k == PROVIDED) if keys else len(labels)
     own += sum(1 for k in read if k.startswith(PROVIDED))
     return inherited + ran, own
@@ -185,7 +186,7 @@ def additions(parent: Job, builders: list[str], models: list[str], modelfinder: 
     if parent.params.get("seqtype") == "codon":
         return Additions()
     params = parent.params
-    had = set(params.get("tree_builders") or [])
+    had = set(executors.as_list(params.get("tree_builders")))
     fixed = set(params.get("models") or []) if params.get("fixed_models") else set()
     return Additions(
         builders=tuple(t for t in dict.fromkeys(builders) if t in TREE_SOURCES and t not in had),
@@ -219,7 +220,7 @@ def extended_params(
     }
     if not adds:
         return params
-    had = [t for t in parent.params.get("tree_builders") or [] if t != "none"]
+    had = [t for t in executors.as_list(parent.params.get("tree_builders")) if t != "none"]
     fixed = list(parent.params.get("models") or []) if parent.params.get("fixed_models") else []
     params["tree_builders"] = had + list(adds.builders)
     params["models"] = fixed + list(adds.models) or None

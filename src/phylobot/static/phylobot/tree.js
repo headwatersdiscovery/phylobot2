@@ -58,7 +58,7 @@
     set("ancestor_name", input.value.trim());
     set("remove", remove ? "1" : "");
     set("return_to", back());
-    form.submit();
+    form.requestSubmit();  // not submit(): viewer_busy.js shows its overlay on the submit event
   };
 
   // Collapse / expand / restyle a clade, through the page's #tree-clade-collapse form.
@@ -85,7 +85,7 @@
       ["label", "fill", "border_colour", "border_width"].forEach((n) => set(n, ""));
     }
     set("return_to", back());
-    form.submit();
+    form.requestSubmit();  // not submit(): viewer_busy.js shows its overlay on the submit event
   };
 
   const nodeOf = (target) => target.closest && target.closest("a.tree-node[data-node]");

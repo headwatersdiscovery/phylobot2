@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.urls import include, path
+from django.views.generic import TemplateView
 
 from phylobot import (
     alignment_editor_views,
@@ -15,6 +16,7 @@ from phylobot import (
     properties_submit,
     simulation_views,
     structure_views,
+    truth_views,
     uncertainty_submit,
     uncertainty_views,
     usage_views,
@@ -26,6 +28,13 @@ urlpatterns = [
     path("home/work/", home_views.home_work, name="home_work"),
     path("home/alive/", home_views.alive, name="home_alive"),
     path("about/", views.about, name="about"),
+    # A blank page with only the top bar and the backdrop, for the tutorial video's title
+    # slides. Unlisted on purpose: nothing links here.
+    path(
+        "backdrop-bfd787e10517/",
+        TemplateView.as_view(template_name="phylobot/title_backdrop.html"),
+        name="title_backdrop",
+    ),
     path("jobs/new/", views.submit, name="submit"),
     path("examples/<slug:name>/", views.example, name="example"),
     path("preview/", views.preview, name="preview"),
@@ -83,6 +92,16 @@ urlpatterns = [
     path("esr/", esr_views.esr_page, name="esr"),
     path("esr/combinations/", esr_views.combination_options, name="esr_combination_options"),
     path("simulations/trees/", simulation_views.tree_options, name="simulation_tree_options"),
+    path(
+        "simulations/<uuid:job_id>/reconstruct/<int:seed>/",
+        simulation_views.reconstruct,
+        name="simulation_reconstruct",
+    ),
+    path(
+        "simulations/fitted-model/",
+        simulation_views.fitted_settings,
+        name="simulation_fitted_model",
+    ),
     path("simulations/jobs/", simulation_views.job_picker, name="simulation_job_picker"),
     path("usage/", usage_views.my_usage, name="my_usage"),
     path("jobs/", views.my_jobs, name="my_jobs"),
@@ -122,6 +141,8 @@ urlpatterns = [
         alignment_editor_views.download,
         name="alignment_download",
     ),
+    path("jobs/drafts/save/", views.save_draft, name="save_draft"),
+    path("jobs/drafts/<uuid:draft_id>/delete/", views.delete_draft, name="delete_draft"),
     path("jobs/delete/", views.delete_jobs, name="delete_jobs"),
     path("jobs/import/", views.import_job, name="import_job"),
     path("jobs/import/<str:token>/", views.import_job_name, name="import_job_name"),
@@ -159,6 +180,17 @@ urlpatterns = [
     ),
     path("jobs/<uuid:job_id>/structure/", structure_views.page, name="structure_viewer"),
     path("jobs/<uuid:job_id>/structure/find/", structure_views.find, name="structure_find"),
+    path("jobs/<uuid:job_id>/structure/export/", structure_views.export, name="structure_export"),
+    path(
+        "jobs/<uuid:job_id>/structure/uncertain.<str:fmt>",
+        structure_views.uncertain_export,
+        name="structure_uncertain_export",
+    ),
+    path(
+        "jobs/<uuid:job_id>/structure/sequence.svg",
+        structure_views.strip_figure_view,
+        name="structure_strip_figure",
+    ),
     path("jobs/<uuid:job_id>/structure/attach/", structure_views.attach, name="structure_attach"),
     path("jobs/<uuid:job_id>/structure/upload/", structure_views.upload, name="structure_upload"),
     path(
@@ -176,12 +208,28 @@ urlpatterns = [
         alignment_views.alignment_viewer,
         name="alignment_viewer",
     ),
+    path("jobs/<uuid:job_id>/truth/", truth_views.truth_section, name="truth_section"),
+    path(
+        "jobs/<uuid:job_id>/ancestors/combinations.<slug:fmt>",
+        analog_views.comparison_export,
+        name="analog_comparison_export",
+    ),
+    path(
+        "jobs/<uuid:job_id>/ancestors/combinations-alignment.<slug:fmt>",
+        analog_views.alignment_export,
+        name="analog_alignment_export",
+    ),
     path("jobs/<uuid:job_id>/branch-site/", branch_site_views.submit, name="branch_site_submit"),
     path("jobs/<uuid:job_id>/library/add/", library_views.add, name="library_add"),
     path(
         "jobs/<uuid:job_id>/library/add-analogs/",
         analog_views.add_to_library,
         name="library_add_analogs",
+    ),
+    path(
+        "jobs/<uuid:job_id>/library/add-best/",
+        analog_views.add_best_to_library,
+        name="library_add_best",
     ),
     path("jobs/<uuid:job_id>/library/new/", library_views.new, name="library_new"),
     path(

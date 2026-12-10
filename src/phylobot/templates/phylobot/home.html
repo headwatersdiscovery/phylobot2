@@ -14,7 +14,6 @@
     <h1>PhyloBot <span class="two">2</span></h1>
     <img class="logo" src="{% static 'phylobot/phylobot-logo_new.png' %}" width="350" height="236"
          alt="PhyloBot, a friendly robot with a phylogenetic tree in one hand, the other making a peace sign">
-    <p class="slogan">Every protein has a past.</p>
     {% if not work %}<p class="intro">Find homologs, build trees, reconstruct ancestors, and send them to the
       bench. Built for AI protein designers, gene therapy engineers, &amp; evolutionary biologists</p>{% endif %}
     <p class="actions"><a class="button" href="{% url 'submit' %}">Start a New Job</a>
@@ -43,16 +42,16 @@
   </div>
 
   <section class="snippet home-starts">
-    <h2>Start From What You Have</h2>
+    <h2>Quick Start</h2>
     <ul>
-      <li><a href="{% url 'submit' %}"><b>A Set of Sequences</b>
+      <li><a href="{% url 'submit' %}">{% include "phylobot/_start_icon.html" with name="sequences" %}<b>A Set of Sequences</b>
         <span>Paste or upload protein or coding-DNA sequences; choose aligners, trees and models; get ancestors.</span></a></li>
-      <li><a href="{% url 'homologs' %}"><b>One Protein</b>
-        <span>Search for its homologs by BLAST, review the hits, and send the ones you keep to a job.</span></a></li>
-      <li><a href="{% url 'my_alignments' %}"><b>An Alignment</b>
-        <span>Upload your own, edit it if you need to, and start a job from it.</span></a></li>
-      <li><a href="{% url 'simulations' %}"><b>A Question About Accuracy</b>
-        <span>Evolve sequences on a known tree, then check what a job recovers.</span></a></li>
+      <li><a href="{% url 'homologs' %}">{% include "phylobot/_start_icon.html" with name="protein" %}<b>One Protein</b>
+        <span>Search for its homologs by BLAST, review the hits, and build ancestors from the hits.</span></a></li>
+      <li><a href="{% url 'my_alignments' %}">{% include "phylobot/_start_icon.html" with name="alignment" %}<b>An Alignment</b>
+        <span>Find ancestors for your own alignment.</span></a></li>
+      <li><a href="{% url 'simulations' %}">{% include "phylobot/_start_icon.html" with name="accuracy" %}<b>A Question About Accuracy</b>
+        <span>Evolve sequences on a known tree, then measure accuracy.</span></a></li>
     </ul>
   </section>
 

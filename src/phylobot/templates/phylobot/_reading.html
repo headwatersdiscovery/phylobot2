@@ -1,0 +1,3 @@
+{# A "?" that opens how to read one result (phylobot.selection.Reading: a title and its #}
+{# paragraphs, plain text, escaped). `id` must be unique on the page. #}
+<button type="button" class="help-dot" popovertarget="help-{{ id }}" aria-label="How to read: {{ reading.title }}">?</button><span class="help-popover" popover id="help-{{ id }}"><strong>{{ reading.title }}</strong><span>{% for para in reading.paragraphs %}<span>{{ para }}</span>{% endfor %}</span></span>

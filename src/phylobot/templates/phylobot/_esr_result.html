@@ -36,51 +36,7 @@
       are calibrated; the gap says by how much they are not.</p>
 
     {% with c=esr_run.chart %}
-    {# Colours are SVG attributes (light values; dark.css remaps them on the page), and #}
-    {# the key is inside the SVG, so plots.js's PNG and SVG keep both. #}
-    <figure class="plot esr-chart" data-filename="esr.{{ job.id|stringformat:'s'|slice:':8' }}.reliability">
-      <div class="esr-head">
-        <h3>Reliability</h3>
-        <div class="plot-tools">Download <button type="button" class="link" data-plot-download="png">PNG</button> · <button type="button" class="link" data-plot-download="svg">SVG</button></div>
-      </div>
-      <p class="hint">Sites grouped by the posterior of their most probable residue (bins of
-        0.1): how often that residue was right. On the dashed diagonal, a posterior of 0.8 is
-        right 80% of the time; below it, the posteriors are overconfident.</p>
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {{ c.width }} {{ c.height }}" width="{{ c.width }}" height="{{ c.height }}"
-           font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img"
-           aria-label="Observed accuracy against posterior probability, per level">
-        <rect class="background" width="{{ c.width }}" height="{{ c.height }}" fill="#ffffff"/>
-        {% for t in c.ticks %}
-          <line x1="{{ c.left }}" x2="{{ c.right_edge }}" y1="{{ t.y }}" y2="{{ t.y }}" stroke="#d8dde5" stroke-width="1"/>
-          <text x="{{ c.left|add:-8 }}" y="{{ t.y }}" text-anchor="end" dominant-baseline="middle" font-size="13" fill="#5d6675">{{ t.value }}</text>
-          <text x="{{ t.x }}" y="{{ c.bottom_edge|add:18 }}" text-anchor="middle" font-size="13" fill="#5d6675">{{ t.value }}</text>
-        {% endfor %}
-        <path d="{{ c.diagonal }}" fill="none" stroke="#5d6675" stroke-width="1" stroke-dasharray="4 4"/>
-        <text x="{{ c.x_middle }}" y="{{ c.height|add:-4 }}" text-anchor="middle" font-size="14" fill="#1d2330">Posterior of the most probable residue</text>
-        <text transform="translate(14 {{ c.y_middle }}) rotate(-90)" text-anchor="middle" font-size="14" fill="#1d2330">Observed accuracy</text>
-        {% for s in c.series %}
-          <path d="{{ s.path }}" fill="none" stroke="{{ s.colour }}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-          {% for p in s.points %}
-            <circle cx="{{ p.x|floatformat:1 }}" cy="{{ p.y|floatformat:1 }}" r="5" fill="{{ s.colour }}" stroke="#ffffff" stroke-width="2" tabindex="0">
-              <title>{{ s.level|upper }}, posterior {{ p.low|floatformat:1 }}–{{ p.high|floatformat:1 }}: right {% widthratio p.accuracy 1 100 %}% of {{ p.sites }} site{{ p.sites|pluralize }} (mean posterior {{ p.pp|floatformat:3 }})</title>
-            </circle>
-          {% endfor %}
-        {% endfor %}
-        {% if c.series|length > 1 %}{% for s in c.series %}
-          <rect x="{{ c.legend_x }}" y="{{ s.legend_y|add:-6 }}" width="12" height="12" rx="3" fill="{{ s.colour }}"/>
-          <text x="{{ c.legend_x|add:18 }}" y="{{ s.legend_y }}" dominant-baseline="middle" font-size="13" fill="#1d2330">{{ s.level|upper }}</text>
-        {% endfor %}{% endif %}
-      </svg>
-      <details class="usage-table">
-        <summary>The bins as a table</summary>
-        <table class="results">
-          <thead><tr><th class="label">Level</th><th>Posterior</th><th>Sites</th><th>Mean posterior</th><th>Accuracy</th></tr></thead>
-          <tbody>{% for s in c.series %}{% for p in s.points %}
-            <tr><td class="label">{{ s.level|upper }}</td><td>{{ p.low|floatformat:1 }}–{{ p.high|floatformat:1 }}</td><td>{{ p.sites }}</td><td>{{ p.pp|floatformat:3 }}</td><td>{{ p.accuracy|floatformat:3 }}</td></tr>
-          {% endfor %}{% endfor %}</tbody>
-        </table>
-      </details>
-    </figure>
+    {% include "phylobot/_reliability_chart.html" with kind="esr" hint="Sites grouped by the posterior of their most probable residue (bins of 0.1): how often that residue was right. On the dashed diagonal, a posterior of 0.8 is right 80% of the time; below it, the posteriors are overconfident." %}
     {% endwith %}
 
     {% if esr_run.lengths %}{% include "phylobot/_esr_lengths.html" with l=esr_run.lengths %}{% endif %}

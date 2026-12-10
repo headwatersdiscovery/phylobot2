@@ -117,6 +117,66 @@ def test_on_a_combination(client: Client, fake_storage: FakeStorage) -> None:
     assert "hold out 5 sequences" in plan[1] and "(E0 and E1)" in plan[1]
 
 
+def ranked_job(fake_storage: FakeStorage) -> Job:
+    """Two alignments. MAFFT: WAG+G4 best (rank 1), LG+G4 2, ModelFinder's pick 3.
+    MUSCLE: a C20 mixture best (ESR cannot run it), then JTT+G4 (2)."""
+    job = Job.objects.create(owner=local_user(), name="ranked", params={})
+    assert jobs.mark(job.id, Job.Status.RUNNING) and jobs.mark(job.id, Job.Status.SUCCEEDED)
+    prefix = f"jobs/{job.id}/results/"
+    rows = [
+        ("mafft", "LG+G4", "LG+G4", 2), ("mafft", "WAG+G4", "WAG+G4", 1),
+        ("mafft", "modelfinder", "Q.pfam+I+G4", 3),
+        ("muscle", "LG+C20+G4", "LG+C20+G4", 1), ("muscle", "JTT+G4", "JTT+G4", 2),
+    ]  # fmt: skip
+    combos = []
+    for aligner, model, fitted, rank in rows:
+        key = f"{aligner}/iqtree/{model}"
+        combos.append({"key": key, "aligner": aligner, "tree": "iqtree", "model": model,
+                       "aligner_label": aligner.upper(), "model_label": model,
+                       "label": f"{aligner.upper()} · IQ-TREE · {model}", "data": "amino",
+                       "fit": {"model": fitted}, "rank_bic": rank})  # fmt: skip
+        for name, text in (("alignment.fasta", ALIGNMENT), ("tree.nwk", TREE),
+                           ("model.txt", fitted + "\n")):  # fmt: skip
+            fake_storage.objects[f"{prefix}{key}/{name}"] = text.encode()
+    summary = {"primary": "mafft/iqtree/modelfinder", "combinations": combos}
+    fake_storage.objects[prefix + "summary.json"] = json.dumps(summary).encode()
+    return job
+
+
+@pytest.mark.django_db
+def test_alignment_then_model_best_fit_first(client: Client, fake_storage: FakeStorage) -> None:
+    """Step 2: an alignment menu, then its models with the best by BIC first, marked and
+    chosen; another alignment starts on its own best model."""
+    source = ranked_job(fake_storage)
+    url = "/esr/combinations/"
+    page = client.get(url, {"job": str(source.id)}).content.decode()
+    aligners = page.split('name="esr_aligner"', 1)[1].split("</select>", 1)[0]
+    assert '<option value="mafft" selected>MAFFT</option>' in aligners
+    assert '<option value="muscle">MUSCLE</option>' in aligners
+    models = page.split('name="combination"', 1)[1].split("</select>", 1)[0]
+    values = [v.split('"', 1)[0] for v in models.split('value="')[1:]]
+    assert values == ["mafft/iqtree/WAG+G4", "mafft/iqtree/LG+G4", "mafft/iqtree/modelfinder"]
+    assert 'value="mafft/iqtree/WAG+G4" selected>★ WAG+G4 (best fit by BIC)' in models
+    assert "LG+G4 · BIC rank 2" in models and "ModelFinder → Q.pfam+I+G4 · BIC rank 3" in models
+    assert 'data-best="mafft/iqtree/WAG+G4"' in page
+    assert "★ The best-fitting model for this alignment." in page
+    # Another alignment: its own best ESR can run, said to be so (the C20 mixture is not).
+    other = client.get(url, {"job": str(source.id), "esr_aligner": "muscle"}).content.decode()
+    models = other.split('name="combination"', 1)[1].split("</select>", 1)[0]
+    assert "C20" not in models
+    assert 'value="muscle/iqtree/JTT+G4" selected>★ JTT+G4 (best fit by BIC)' in models
+    assert "among those ESR can run" in other
+    # A combination asked for (from a link, or a refused post) keeps its alignment and model.
+    kept = client.get(url, {"job": str(source.id), "combination": "mafft/iqtree/LG+G4"})
+    text = kept.content.decode()
+    assert 'value="mafft/iqtree/LG+G4" selected>LG+G4 · BIC rank 2' in text
+    assert '<p class="hint esr-best-note" data-best-note="best" hidden>' in text
+    # The form still posts the model menu's combination.
+    response = client.post("/esr/", form(job=source.id, combination="mafft/iqtree/WAG+G4",
+                                         esr_aligner="mafft"))  # fmt: skip
+    assert response.status_code == 302 and esr_job().params["esr_of"]["model"] == "WAG+G4"
+
+
 @pytest.mark.django_db
 def test_simulated_data_stays_simulated(client: Client, fake_storage: FakeStorage) -> None:
     source = finished_job(fake_storage, simulated=True)
@@ -302,8 +362,11 @@ def test_job_page(client: Client, fake_storage: FakeStorage) -> None:
     assert 'data-plot-download="png"' in page and 'data-plot-download="svg"' in page
     assert 'data-filename="esr.' in page and "phylobot/plots.js" in page
     assert 'popovertarget="help-esr-levels"' in page and "sequence-wise ESR" in page
-    for heading in ("Reliability", "Each sequence held out", "Downloads"):
+    for heading in ("Each sequence held out", "Downloads"):
         assert f"<h3>{heading}</h3>" in page
+    # How to read it is a "?" beside the heading, not a paragraph.
+    dot = 'popovertarget="help-reliability-esr"'
+    assert f'<h3>Reliability <button type="button" class="help-dot" {dot}' in page
     assert (
         f"/jobs/{job.id}/esr/sequences.csv" in page and f"/jobs/{job.id}/esr/sequences.xlsx" in page
     )
@@ -429,7 +492,12 @@ def test_by_branch_length_on_the_job_page(client: Client, fake_storage: FakeStor
     assert "By branch length" not in without and "AltAll catches" not in without
     fake_storage.put_bytes(prefix + "esr_sites.tsv", sites.encode())
     page = re.sub(r">\s+<", "><", client.get(f"/jobs/{job.id}/").content.decode())
-    assert "<h3>By branch length</h3>" in page and "<h4>Gap per sequence</h4>" in page
+    assert "<h3>By branch length <button" in page and "<h4>Gap per sequence</h4>" in page
+    # Its "?" explains every column, with the thresholds the table uses.
+    help_text = page.split('id="help-esr-lengths"', 1)[1].split("</span></span></h3>", 1)[0]
+    for term in ("<b>Pendant</b>", "pendant branch", "substitutions per site", "<b>ECE</b>",
+                 "<b>Wrong at pp ≥ 0.9</b>", "<b>AltAll catches</b>", "0.2 or more"):  # fmt: skip
+        assert term in help_text, term
     assert "<h4>E1 against E0</h4>" in page and "Longest quarter" in page
     assert "<dt" in page and ">ECE</dt><dd>" in page and "<dd>100%</dd>" in page
     # Eight dots per level on the gap scatter, eight on E1 - E0; the colours as attributes.

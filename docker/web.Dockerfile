@@ -38,4 +38,4 @@ FROM base AS web
 RUN useradd --system --uid 1000 --no-create-home phylobot
 USER phylobot
 EXPOSE 8000
-CMD ["gunicorn", "phylobot.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2"]
+CMD ["gunicorn", "phylobot.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--worker-class", "gthread", "--threads", "4"]

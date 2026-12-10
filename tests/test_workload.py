@@ -74,7 +74,13 @@ def test_codon_fits_on_amino_acid_trees_cost_less_than_codon_searches() -> None:
     codon = {"seqtype": "codon", "codon_models": ["GY+F3X4+G4"]}
     search = units(**codon)
     fit = units(**codon, codon_trees=["amino"])
-    assert fit < search / 3
+    assert fit < search
+    # The codon steps themselves (the whole job also holds the protein ModelFinder and
+    # search, which both versions run): lysin's fit took 18 s against a search's 534 s.
+    searches = [c for k, c in workload.tasks(codon) if k == "TREE_IQTREE"]
+    fits = [c for k, c in workload.tasks(codon | {"codon_trees": ["amino"]})
+            if k == "FIT_CODON_AA"]  # fmt: skip
+    assert len(fits) == 1 and fits[0] < max(searches) / 3
     assert units(**codon, codon_trees=["search", "amino"]) > search
     every = {"codon_trees": ["amino"], "codon_amino_trees": "all", "fixed_models": True,
              "models": ["LG+G4", "WAG+G4"]}  # fmt: skip
@@ -133,8 +139,33 @@ def test_modelfinder_cost_follows_its_own_candidates() -> None:
 
 def test_size_of_a_fasta() -> None:
     size = workload.size_of(b">a\nMKT-AY\n>b\nMKTAYW\n>c\nMK\n")
-    assert size == workload.Size(3, (5 + 6 + 2) / 3)  # gaps not counted
+    assert size == workload.Size(3, (5 + 6 + 2) / 3, 6)  # gaps not counted
+    codons = workload.size_of(b">a\nATGAAA\n>b\nATGAAATTT\n", codons=True)
+    assert codons == workload.Size(2, 2.5, 3)  # in codons, as the costs are
     assert workload.size_of(b"not fasta") is None and workload.size_of(b"") is None
+
+
+def test_the_size_record_keeps_the_longest_sequence() -> None:
+    size = workload.Size(40, 310.25, 512)
+    assert workload.recorded_size(workload.size_record(size)) == workload.Size(40, 310.2, 512)
+    older = workload.recorded_size({"sequences": 40, "length": 300})  # before it was kept
+    assert older == workload.Size(40, 300.0) and older.span == 300 * workload.LONGEST_PER_MEAN
+    assert workload.recorded_size({}) is None and workload.recorded_size([]) is None  # type: ignore[arg-type]
+
+
+def test_aligners_follow_the_mean_and_later_steps_the_longest() -> None:
+    """A few long members widen the alignment, and every step after it with it; the
+    aligners compare all pairs, so they follow the mean (FIG4: 171 sequences, mean 887,
+    longest 1609; MUSCLE priced by the longest would be 3.6x what it used)."""
+    even, uneven = workload.Size(100, 400, 420), workload.Size(100, 400, 1200)
+    params = {"aligners": ["muscle"]}
+
+    def cost(size: workload.Size, kind: str) -> float:
+        return sum(c for k, c in workload.tasks(params, size) if k == kind)
+
+    assert cost(uneven, "ALIGN_MUSCLE") == cost(even, "ALIGN_MUSCLE")
+    assert cost(uneven, "TREE_IQTREE") > 3 * cost(even, "TREE_IQTREE")
+    assert cost(uneven, "MODELFINDER") > 3 * cost(even, "MODELFINDER")
 
 
 def test_more_and_longer_sequences_cost_more() -> None:
@@ -194,3 +225,18 @@ def test_a_mixture_costs_more_than_its_gamma_model() -> None:
     cost = lambda rows, kind: sum(c for k, c in rows if k == kind)  # noqa: E731
     assert cost(slow, "TREE_IQTREE") == pytest.approx(cost(plain, "TREE_IQTREE") * 20)
     assert cost(slow, "ANCESTRAL_IQTREE") == pytest.approx(cost(plain, "ANCESTRAL_IQTREE") * 12)
+
+
+@pytest.mark.django_db
+def test_the_calibration_estimates_old_jobs_with_todays_costs() -> None:
+    """A refit of the costs must apply to jobs already run: a job with a recorded size is
+    estimated again now, not by the units it was told at submission."""
+    size = workload.Size(60, 500, 600)
+    today = workload.reference_seconds({}, size) / workload.SECONDS_PER_UNIT
+    for used in (1.0, 2.0, 3.0):
+        Job.objects.create(owner=local_user(), status=Job.Status.SUCCEEDED, params={},
+                           input_size=workload.size_record(size), work_units=today * 50,
+                           cpu_seconds=used * 60 * today)  # fmt: skip
+    value, jobs = workload.calibration()
+    assert jobs == 3 and value == pytest.approx(120, rel=0.01)  # not 120 / 50
+    assert all(not c.guessed for c in workload.calibration_jobs())

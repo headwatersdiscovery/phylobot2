@@ -561,24 +561,40 @@ def strategy_help() -> str:
     It lives here, beside the citations, so the page and the popup can never cite
     different things; `_help.html` renders it with the site's own "?" affordance. The
     three strategies are PhyloBot's own, so the popup says what inspired each rather
-    than implying a method paper, and reports what the simulated test measured.
+    than implying a method paper, and reports what the simulated test measured. Each one
+    ends with a "Best for" line (owner, 2026-11-27): which strategy suits a plate is a
+    question about the experiment, not about the statistics, and the hints beside the
+    radio buttons are too short to answer it.
     """
     return (
         "<span>All three pick from the <i>same</i> set of candidate sequences; they "
-        "differ only in which of them get your wells.</span>"
+        "differ only in which of them get your wells. The controls — the ML ancestor and "
+        "AltAll — are reserved first whatever you choose here, so a strategy fills what "
+        "is left.</span>"
         "<span><b>Most supported</b> takes the sequences that the most distinct choices "
         "of aligner, model and gap placement agree on, ranked by their summed BIC "
         "weight. Inspired by model averaging, where a result is weighted by how well "
         "each model fits rather than taken from one "
-        f"({cite(_POSADA, 'Posada &amp; Buckley 2004')})."
+        f"({cite(_POSADA, 'Posada &amp; Buckley 2004')}). "
+        "<b>Best for:</b> one ancestor, or a few, where you want the candidates your "
+        "settings agree on most — and whenever you have no reason to prefer another."
         "</span>"
         "<span><b>Spanning</b> repeatedly takes the sequence furthest from everything "
         "already chosen (greedy max–min, or farthest-first: "
         f"{cite(_GONZALEZ, 'Gonzalez 1985')}), so the wells cover the disagreement "
-        "between reconstructions instead of holding near-identical variants.</span>"
+        "between reconstructions instead of holding near-identical variants. It is also "
+        "the only strategy that ever picks a posterior draw. "
+        "<b>Best for:</b> a small plate that has to hedge as widely as it can, and for "
+        "asking how much a reconstruction's uncertainty could matter at the bench. It "
+        "compares sequences only within one alignment, so it spans within each "
+        "alignment and takes from them in turn.</span>"
         "<span><b>Per ancestor</b> gives each ancestor an equal share of the wells, "
-        "round robin, for a library over a lineage. An allocation rule, with no "
-        "statistical claim.</span>"
+        "round robin. An allocation rule, with no statistical claim. "
+        "<b>Best for:</b> a library holding several ancestors — the nodes along a "
+        "mutational path, or a lineage you mean to walk — where each node should get "
+        "wells of its own. The other two rank every candidate together, so one "
+        "ancestor's variants can take most of the plate and leave another node with "
+        "nothing but its controls.</span>"
         "<span>The three strategies are PhyloBot's own, not published methods; the "
         "citations above are the statistical inspiration. On PhyloBot's own simulated "
         "test (ten replicates with known ancestors) Spanning did not improve accuracy "

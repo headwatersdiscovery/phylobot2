@@ -1,15 +1,19 @@
 """How much computing a job asks for, before it runs: the New Job page's work estimate.
 
 A work unit is one reference CPU-minute: a minute of one CPU on the machine where the
-costs below were measured (the owner's 8-core laptop, amd64 tools under emulation,
-2026-09-30, each step timed alone). Units mean the same on
-every installation, so they compare jobs and could later be priced; `seconds_per_unit`
-converts them to this server's time, from its own jobs' `cpu_seconds` and the units
-estimated when they were submitted (`Job.work_units`).
+costs below were measured. Round 2 timed every step alone on the owner's 8-core laptop
+(amd64 tools under emulation, 2026-09-30); round 3 refitted the steps that make up
+nearly all of a job (aligners, ModelFinder, IQ-TREE and RAxML-NG) from the owner's Linux
+workstation's own jobs (2026-11-19, `tests/benchmark/fit_jobs.py`). Units mean the same
+on every installation, so they compare jobs and could later be priced; `seconds_per_unit`
+converts them to this server's time, from its own jobs' `cpu_seconds` and what today's
+costs estimate for them (`job_units`).
 
-Each step's cost is c x (N/20)^a x (L/400)^b for N sequences of mean length L (gaps
-removed): the exponents come from simulated sweeps (N 10-80, L 200-1600), the levels
-`c` from real data (Ime2 and UniRef90 hits), which are harder than simulated sequences.
+Each step's cost is c x (N/20)^a x (L/400)^b for N sequences of length L (gaps
+removed): the aligners' L is the mean length, every later step's the longest sequence
+(`Cost.longest`; the alignment's width follows it). Round 2's exponents come from
+simulated sweeps (N 10-80, L 200-1600), its levels `c` from real data (Ime2 and UniRef90
+hits), which are harder than simulated sequences; round 3's from jobs of 7-238 sequences.
 `tasks` lists one entry per pipeline task, the same tasks `stages.expected_kinds` counts
 (tested). Within a step, costs depend on the options that measurably change them: rate
 heterogeneity, branch support, and ModelFinder's candidates.
@@ -47,22 +51,43 @@ from phylobot.executors import (
 )
 from phylobot.models import Job
 
+# The longest sequence against the mean, where the longest is unknown (jobs submitted before
+# it was recorded): the median over the 19 distinct inputs of this server's jobs
+# (2026-11-19; quartiles 1.07 and 1.31).
+LONGEST_PER_MEAN = 1.2
+
 
 @dataclass(frozen=True)
 class Size:
     sequences: int
     length: float  # mean residues per sequence, gaps removed
+    # The longest sequence's residues (an aligned input's width, which it stands for: the
+    # steps after alignment follow the width); None: not recorded.
+    longest: float | None = None
+
+    @property
+    def span(self) -> float:
+        """The longest sequence, or its usual size beside the mean where not recorded."""
+        return self.longest if self.longest is not None else self.length * LONGEST_PER_MEAN
 
 
 def size_record(size: Size) -> dict[str, float]:
     """Job.input_size: the size an estimate used, so it can be redone per stage later."""
-    return {"sequences": size.sequences, "length": round(size.length, 1)}
+    record = {"sequences": size.sequences, "length": round(size.length, 1)}
+    if size.longest is not None:
+        record["longest"] = round(size.longest, 1)
+    return record
 
 
 def recorded_size(record: dict[str, Any]) -> Size | None:
     try:
-        return Size(int(record["sequences"]), float(record["length"]))
-    except KeyError, TypeError, ValueError:
+        longest = record.get("longest")
+        return Size(
+            int(record["sequences"]),
+            float(record["length"]),
+            None if longest is None else float(longest),
+        )
+    except KeyError, TypeError, ValueError, AttributeError:
         return None
 
 
@@ -75,10 +100,11 @@ class Cost:
     seconds: float  # at REFERENCE_SIZE
     a: float = 0.0  # exponent of sequence count
     b: float = 0.0  # exponent of length
+    longest: bool = False  # length is the longest sequence's (Size.span), not the mean
 
     def at(self, size: Size) -> float:
         n = size.sequences / REFERENCE_SIZE.sequences
-        length = size.length / REFERENCE_SIZE.length
+        length = (size.span if self.longest else size.length) / REFERENCE_SIZE.length
         return float(self.seconds * n**self.a * length**self.b)
 
 
@@ -86,18 +112,22 @@ class Cost:
 # real data: real proteins took 1.1-4x the simulated time at the same size, PRANK 4x).
 # Steps of a second or two (Nextflow rounds to whole seconds) have hand-set exponents
 # from the same points; the smallest are fixed. Container start-up is not counted.
+# The aligners, ModelFinder and the IQ-TREE / RAxML-NG steps were refitted from this
+# server's own jobs (round 3, 2026-11-19: tests/benchmark/fit_jobs.py on job_timings.tsv,
+# 75 jobs of 7-238 sequences), as run in a pipeline beside other steps.
 STEPS = {
     "VALIDATE": Cost(0.7),
     "SUMMARY": Cost(0.5),
     # Parses every combination's tree (~0.01 s each at the reference size; unmeasured).
     "ANCESTOR_MAP": Cost(0.5),
-    "ALIGN_MAFFT": Cost(3.0, 1.3, 0.9),
-    "ALIGN_MUSCLE": Cost(9.1, 2.0, 1.9),
-    "ALIGN_CLUSTALO": Cost(0.8, 1.2, 1.0),
-    "ALIGN_PRANK": Cost(88.0, 1.33, 1.85),
+    # MAFFT's local-pair regimes (mafft_seconds has the other).
+    "ALIGN_MAFFT": Cost(0.583, 1.87, 1.73),
+    "ALIGN_MUSCLE": Cost(3.56, 2.34, 1.90),
+    "ALIGN_CLUSTALO": Cost(0.45, 0.96, 0.87),
+    "ALIGN_PRANK": Cost(21.6, 1.67, 2.16),
     # PRANK -codon on coding DNA: 4x protein PRANK on the same sequences (one measurement:
     # lysin, 25 x 130 codons, 24 s vs 6 s, 2026-10-01); protein PRANK's exponents.
-    "ALIGN_PRANK_CODON": Cost(4 * 88.0, 1.33, 1.85),
+    "ALIGN_PRANK_CODON": Cost(4 * 21.6, 1.67, 2.16),
     "CODON_ALIGNMENT": Cost(0.3),
     "CODEML_EXPORT": Cost(2.0),
     "BRANCH_SITE_EXPORT": Cost(0.5),
@@ -134,10 +164,33 @@ STEPS = {
     # ESR's scoring: reads every tip's rows (pure Python).
     "ESR_COLLECT": Cost(0.5, 0.5, 0.5),
 }
+# MAFFT --auto picks its method by the sequence count and the longest sequence (MAFFT
+# 7.525's script): local pairs (L-INS-i under 100 sequences and 3000 residues, then
+# 2 iterations under 200 and 1000), else k-tuple distances (FFT-NS-i, FFT-NS-2), which
+# are far faster: 238 sequences of 335 took 3 s. The k-tuple cost: three jobs here and
+# FIG4 (171 x 887, longest 1609: 16 s), with N^1 fixed for want of points (round 3).
+MAFFT_KTUPLES = Cost(0.51, 1.0, 1.40)
+
+
+def mafft_local(size: Size) -> bool:
+    n, longest = size.sequences, size.span
+    return (n < 100 and longest < 3000) or (n < 200 and longest < 1000)
+
+
+def mafft_seconds(size: Size) -> float:
+    return (STEPS["ALIGN_MAFFT"] if mafft_local(size) else MAFFT_KTUPLES).at(size)
+
+
 # Model-dependent steps: without / with rate heterogeneity (+G4, +R4; ModelFinder's pick
-# is assumed to have it, as it nearly always does).
-TREE_IQTREE = {False: Cost(21.7, 1.57, 0.75), True: Cost(74.9, 1.69, 0.81)}
-TREE_RAXML = {False: Cost(9.5, 1.93, 0.99), True: Cost(27.7, 1.93, 1.01)}
+# is assumed to have it, as it nearly always does). The searches are priced by the longest
+# sequence (they follow the alignment's width) and were refitted from this server's jobs
+# with rate heterogeneity (round 3); without it, too few jobs: round 2's ratio to the
+# heterogeneous cost at the reference size (0.29 for IQ-TREE's search, 0.34 RAxML-NG's),
+# same exponents. Fits and reconstructions keep round 2's costs: on these jobs they came
+# within 0.81x (reconstructions) and 1.27x (fits) of what was used at the median, and a
+# refit, from too few jobs under 76 sequences, priced the Ime2 example's 3-5x over.
+TREE_IQTREE = {False: Cost(7.94, 2.17, 1.27, True), True: Cost(27.4, 2.17, 1.27, True)}
+TREE_RAXML = {False: Cost(9.29, 2.25, 1.43, True), True: Cost(27.1, 2.25, 1.43, True)}
 FIT_IQTREE = {False: Cost(0.5, 0.7, 0.5), True: Cost(1.2, 1.1, 0.5)}
 ANCESTRAL_IQTREE = {False: Cost(0.4, 0.7, 0.3), True: Cost(1.0, 1.0, 0.3)}
 
@@ -169,12 +222,13 @@ CODON_MODELFINDER_DEFAULT = Cost(202 / ((25 / 20) ** 1.46 * (135 / 400) ** 0.72)
 # on lysin (25 x 135 codons, 2026-10-01; six runs side by side): M0 145 s, M1a 121 s,
 # M2a 237 s, M3 198 s, M7 479 s, M8 852 s; free ratios (FR, beside M0 only, 2026-10-02)
 # 1056 s. Assumed linear in sequences and length until measured on more data (FR, with
-# a parameter per branch, likely grows faster with sequences).
+# a parameter per branch, likely grows faster with sequences). M8a (2026-12-01) is
+# priced as one M8 run until measured: the same 11 classes, one omega fewer.
 _LYSIN = (25 / 20) * (135 / 400)
 CODEML = {
     key: Cost(seconds / _LYSIN, 1.0, 1.0)
     for key, seconds in {"M0": 145, "M1a": 121, "M2a": 237, "M3": 198, "M7": 479,
-                         "M8": 852, "FR": 1056}.items()
+                         "M8": 852, "M8a": 852, "FR": 1056}.items()
 }  # fmt: skip
 # The branch-site test (verbose 2, no ancestors) on lysin with one foreground branch
 # (2026-10-02): Model A 389 s, its null 186 s.
@@ -191,20 +245,29 @@ ALRT_PER_1000 = 0.0
 # fitted model (Candidates.fitted): too few points for its own exponents, so the same
 # scaling with every model given explicitly costing 5x the default set (measured 2.3-5.6x;
 # real Ime2 4.7x, 97 s).
-MODELFINDER_PER_MATRIX = Cost(63.4 / 28, 1.46, 0.72)
-MODELFINDER_PER_MODEL = Cost(5 * 63.4 / 1232, 1.46, 0.72)
+# Refitted per matrix from this server's jobs (round 3, all with shortcuts; by the
+# longest sequence); without shortcuts, round 2's ratio per fitted model (5 x 28/1232).
+MODELFINDER_PER_MATRIX = Cost(2.75, 1.75, 1.68, True)
+MODELFINDER_PER_MODEL = Cost(2.75 * 5 * 28 / 1232, 1.75, 1.68, True)
 
 
-def modelfinder_seconds(ticked: list[str], raxml: bool, size: Size) -> float:
-    """ModelFinder's cost for these ticked candidates (none: IQ-TREE's default)."""
+def modelfinder_scope(ticked: list[str], raxml: bool) -> tuple[bool, int, int]:
+    """(shortcuts, matrices, fitted models) ModelFinder works through for these ticked
+    candidates (none: IQ-TREE's default)."""
     if ticked:
         candidates = catalog.modelfinder_candidates(ticked)
     else:  # every matrix (catalog.modelfinder_args), all types
         candidates = catalog.modelfinder_candidates(catalog.all_models())
     matrices = [m for m in candidates.matrices if not (raxml and m in catalog.RAXML_MISSING)]
-    if candidates.shortcuts:
-        return MODELFINDER_PER_MATRIX.at(size) * len(matrices)
-    return MODELFINDER_PER_MODEL.at(size) * candidates.fitted
+    return candidates.shortcuts, len(matrices), candidates.fitted
+
+
+def modelfinder_seconds(ticked: list[str], raxml: bool, size: Size) -> float:
+    """ModelFinder's cost for these ticked candidates (none: IQ-TREE's default)."""
+    shortcuts, matrices, fitted = modelfinder_scope(ticked, raxml)
+    if shortcuts:
+        return MODELFINDER_PER_MATRIX.at(size) * matrices
+    return MODELFINDER_PER_MODEL.at(size) * fitted
 
 
 SECONDS_PER_UNIT = 60.0
@@ -307,22 +370,41 @@ def neural_property_seconds(
     return sum(p.cost for p in neural) * scale
 
 
+@dataclass(frozen=True)
+class EsrScale:
+    tip: float
+    fit: float
+
+
+# ESR's steps against the fits and reconstructions they are priced as: the
+# median over this server's 48 ESR jobs (2026-11-19, all E0+E1, 76-238 sequences) of a
+# job's median tip time over its price, and of its first fit's. The model's rate
+# categories matter more than size (a tip took 6 s under LG+G4 and 861 s under
+# Q.PFAM+R7 on families alike), which the price does not yet see.
+ESR_SCALE = EsrScale(tip=0.67, fit=0.18)
+# ESR's own fit and reconstruction: round 3's fits (N^1 fixed, by the width), which
+# tracked ESR jobs better than round 2's (log spread 1.05 against 1.20 over the 48) and
+# whose overpricing below 76 sequences no ESR job here reaches.
+ESR_FIT_COST = {False: Cost(1.18, 1.0, 1.69, True), True: Cost(2.82, 1.0, 1.69, True)}
+ESR_ANCESTRAL_COST = {False: Cost(0.93, 1.0, 1.76, True), True: Cost(2.32, 1.0, 1.76, True)}
+
+
 def esr_tasks(params: dict[str, Any], size: Size) -> list[tuple[str, float]]:
     """An ESR job: ESR_FIT fits the model on the fixed tree twice (the fit and
     its check) and, for an uploaded tree, its branch lengths first; each ESR_TIP is a
     reconstruction per level, E1 with a refit before it. Priced as the pipeline's own
     IQ-TREE fits and reconstructions, which the ESR spike's timings match at 100 tips
     (E0 0.9 s, E1 3.2 s a tip under emulation, LG+G4); a richer model costs more (E1
-    about 60 s a tip under LG+FO+G12 on 76 tips). Provisional: **owner review** with the
-    rest of the work estimate."""
+    about 60 s a tip under LG+FO+G12 on 76 tips). Scaled to this server's 48 ESR jobs
+    (ESR_SCALE). Provisional: **owner review** with the rest of the work estimate."""
     given = params.get("esr_of")
     plan: dict[str, Any] = given if isinstance(given, dict) else {}
     model = str(plan.get("model") or "modelfinder")
     rates = heterogeneous(model) if catalog.is_model(model) else True
-    fit, ancestral = FIT_IQTREE[rates].at(size), ANCESTRAL_IQTREE[rates].at(size)
+    fit, ancestral = ESR_FIT_COST[rates].at(size), ESR_ANCESTRAL_COST[rates].at(size)
     levels = [lvl for lvl in plan.get("levels") or ["e0"] if lvl in ("e0", "e1")]
-    tip = sum(ancestral + (fit if lvl == "e1" else 0.0) for lvl in levels)
-    first = fit * (3 if plan.get("fit_lengths") else 2)
+    tip = ESR_SCALE.tip * sum(ancestral + (fit if lvl == "e1" else 0.0) for lvl in levels)
+    first = ESR_SCALE.fit * fit * (3 if plan.get("fit_lengths") else 2)
     return [("ESR_FIT", first), *[("ESR_TIP", tip)] * esr_tips(params),
             ("ESR_COLLECT", STEPS["ESR_COLLECT"].at(size))]  # fmt: skip
 
@@ -368,7 +450,8 @@ def tasks(params: dict[str, Any], size: Size = IME2_SIZE) -> list[tuple[str, flo
         return [("PROPERTIES", step("PROPERTIES") + extra)] * property_targets(params)
     aligners = [a for a in as_list(params.get("aligners", "mafft")) if a != "none"]
     out = [("VALIDATE", step("VALIDATE")), ("SUMMARY", step("SUMMARY"))]
-    out += [(f"ALIGN_{a.upper()}", step(f"ALIGN_{a.upper()}")) for a in aligners]
+    out += [(kind, mafft_seconds(size) if kind == "ALIGN_MAFFT" else step(kind))
+            for kind in (f"ALIGN_{a.upper()}" for a in aligners)]  # fmt: skip
     if coding(params):
         out += [("CODON_ALIGNMENT", step("CODON_ALIGNMENT"))] * len(aligners)
     alignments = alignment_count(params)
@@ -454,8 +537,9 @@ def tasks(params: dict[str, Any], size: Size = IME2_SIZE) -> list[tuple[str, flo
             fit = FIT_IQTREE[hetero].at(size) * scale.fit
             one += [("FIT_CODON_AA", fit)] * codon_amino_trees(params)
         if ancestors:
-            anc = ("ANCESTRAL_IQTREE", ANCESTRAL_IQTREE[hetero].at(size) * scale.ancestors)
-            one += [anc, *per_combination] * sources
+            reconstruct = ("ANCESTRAL_IQTREE",
+                           ANCESTRAL_IQTREE[hetero].at(size) * scale.ancestors)  # fmt: skip
+            one += [reconstruct, *per_combination] * sources
         else:
             one += [("EXPORT_TREE", step("EXPORT_TREE"))] * sources
         out += one * alignments
@@ -505,27 +589,67 @@ def seconds_per_unit(history: int = HISTORY) -> float | None:
     return value
 
 
+def job_units(
+    params: dict[str, Any], input_size: dict[str, Any] | None, stored: float | None
+) -> float | None:
+    """What today's costs estimate for a finished job, in work units: at its recorded
+    size, so a refit of the costs applies to old jobs too; else the units it stored when
+    submitted; None for neither."""
+    size = recorded_size(input_size or {})
+    if size is not None:
+        try:
+            return reference_seconds(params or {}, size) / SECONDS_PER_UNIT
+        except Exception:  # an older job's params that today's estimate no longer reads
+            pass
+    return stored if stored and stored > 0 else None
+
+
+@dataclass(frozen=True)
+class Calibrated:
+    """One recent successful job, as the calibration sees it."""
+
+    job: Job
+    units: float  # today's estimate (`job_units`), or at the Ime2 example's size
+    guessed: bool  # neither its size nor its estimate was recorded
+
+    @property
+    def ratio(self) -> float:
+        """CPU-seconds it used per estimated unit."""
+        return float(self.job.cpu_seconds or 0) / self.units
+
+
+def calibration_jobs(history: int = HISTORY) -> list[Calibrated]:
+    """The jobs `calibration` learns from, newest first: recent successful jobs, from every
+    user. Jobs whose size or estimate was not recorded are estimated at the Ime2 example's
+    size, and count only while fewer than MIN_HISTORY others do."""
+    recent = Job.objects.filter(status=Job.Status.SUCCEEDED, cpu_seconds__gt=0).order_by(
+        "-finished_at"
+    )[:history]
+    known: list[Calibrated] = []
+    guessed: list[Calibrated] = []
+    for job in recent:
+        units = job_units(job.params or {}, job.input_size, job.work_units)
+        if units is not None and units > 0:
+            known.append(Calibrated(job, units, False))
+            continue
+        guess = reference_seconds(job.params or {}) / SECONDS_PER_UNIT
+        if guess > 0:
+            guessed.append(Calibrated(job, guess, True))
+    if len(known) >= MIN_HISTORY:
+        return known
+    return sorted(known + guessed, key=lambda c: c.job.finished_at or c.job.created_at,
+                  reverse=True)  # fmt: skip
+
+
 def calibration(history: int = HISTORY) -> tuple[float | None, int]:
     """(CPU-seconds per work unit on this server, jobs it is learned from): the median
-    ratio of recorded work to the estimate over recent successful jobs, from every user
-    (only the number is shown). Only jobs that stored their estimate count once there
-    are MIN_HISTORY of them; until then older jobs are estimated now, at the Ime2
-    example's size (their real size is not recorded)."""
-    recent = (
-        Job.objects.filter(status=Job.Status.SUCCEEDED, cpu_seconds__gt=0)
-        .order_by("-finished_at")
-        .values_list("params", "cpu_seconds", "work_units")[:history]
-    )
-    stored: list[float] = []
-    guessed: list[float] = []
-    for params, used, units in recent:
-        if units is None:
-            guess = reference_seconds(params or {}) / SECONDS_PER_UNIT
-            if used and guess > 0:
-                guessed.append(used / guess)
-        elif used and units > 0:
-            stored.append(used / units)
-    ratios = stored if len(stored) >= MIN_HISTORY else stored + guessed
+    ratio of recorded work to the estimate over `calibration_jobs`, estimated with
+    today's costs (`job_units`); only the number is shown, not others' jobs."""
+    return calibration_of(calibration_jobs(history))
+
+
+def calibration_of(jobs: list[Calibrated]) -> tuple[float | None, int]:
+    ratios = [c.ratio for c in jobs]
     return (median(ratios) if len(ratios) >= MIN_HISTORY else None), len(ratios)
 
 
@@ -541,8 +665,11 @@ def reference_costs() -> list[CostRow]:
     """Every cost the estimate uses, for the Work estimate page, in pipeline order."""
     from phylobot.stages import LABELS
 
-    rows = [CostRow(LABELS.get(kind, kind), "", cost, "task") for kind, cost in STEPS.items()
-            if kind.startswith("ALIGN_")]  # fmt: skip
+    rows = [CostRow(LABELS.get(kind, kind), "local pairs" if kind == "ALIGN_MAFFT" else "",
+                    cost, "task")
+            for kind, cost in STEPS.items() if kind.startswith("ALIGN_")]  # fmt: skip
+    rows.insert(1, CostRow(LABELS.get("ALIGN_MAFFT", "MAFFT"), "k-tuples (larger families)",
+                           MAFFT_KTUPLES, "task"))  # fmt: skip
     rows += [
         CostRow("ModelFinder", "every rate and frequency type (shortcuts)",
                 MODELFINDER_PER_MATRIX, "matrix"),
@@ -569,7 +696,7 @@ EXAMPLE_SIZES = [Size(7, 600), Size(20, 400), Size(60, 600), Size(200, 500), Siz
 
 
 def size_of(fasta: bytes, codons: bool = False) -> Size | None:
-    """Sequence count and mean ungapped length of a FASTA (for coding DNA in codons, the
+    """Sequence count, mean and longest ungapped length of a FASTA (for coding DNA in codons, the
     length of the translations every cost is measured on); None if it can't be read."""
     from phylobot.pipeline.validate import InputError, parse_fasta
 
@@ -580,5 +707,7 @@ def size_of(fasta: bytes, codons: bool = False) -> Size | None:
     lengths = [sum(c.isalpha() for c in sequence) for _, _, sequence in records]
     if not lengths:
         return None
-    mean = sum(lengths) / len(lengths)
-    return Size(len(lengths), mean / 3 if codons else mean)
+    mean, longest = sum(lengths) / len(lengths), max(lengths)
+    if codons:
+        return Size(len(lengths), mean / 3, longest / 3)
+    return Size(len(lengths), mean, longest)

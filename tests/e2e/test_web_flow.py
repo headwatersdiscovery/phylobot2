@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from phylobot import catalog
+
 ROOT = Path(__file__).resolve().parents[2]
 BASE = os.environ.get("E2E_BASE_URL", "http://127.0.0.1:8000")
 IME2 = (ROOT / "src" / "phylobot" / "examples" / "ime2.fasta").read_text()
@@ -97,8 +99,8 @@ def browser() -> Browser:
 def test_submit_follow_inspect_tag_and_delete(browser: Browser) -> None:
     # 1. The submit page, and the example loader.
     status, _, page = browser.get("/jobs/new/")
-    assert status == 200 and "<h1>New job</h1>" in page
-    assert page.count('type="checkbox" name="models"') == 252
+    assert status == 200 and "<h1>New Job</h1>" in page
+    assert page.count('type="checkbox" name="models"') == len(catalog.all_fixed_models())
     for aligner in ("mafft", "muscle", "clustalo", "prank"):
         assert f'value="{aligner}"' in page
     _, _, example = browser.get("/examples/ime2/")
@@ -148,8 +150,8 @@ def test_submit_follow_inspect_tag_and_delete(browser: Browser) -> None:
     # 5. The finished job page.
     status, _, page = browser.get(f"/jobs/{job_id}/")
     assert status == 200
-    assert "Input sequences" in page and "7 sequences, 369–800 residues" in text(page)
-    results = page[page.index(">Results</button></h2>") : page.index("<h2>All files</h2>")]
+    assert "Input Sequences" in page and "7 sequences, 369–800 residues" in text(page)
+    results = page[page.index(">Results</button></h2>") : page.index("<h2>All Files</h2>")]
     for label in ("MAFFT", "MUSCLE"):
         assert f">Alignment: {label}</button></h3>" in results
     assert 'id="alignments-overview">Alignments</h3>' in results  # overview first
@@ -202,6 +204,6 @@ def test_submit_follow_inspect_tag_and_delete(browser: Browser) -> None:
     status, path, listing = browser.post("/jobs/delete/", [("job", job_id)], referer="/jobs/")
     assert path == "/jobs/" and "Deleted 1 job." in listing
     assert browser.get(f"/jobs/{job_id}/")[0] == 404
-    deleted = listing[listing.index("Deleted jobs") :]
+    deleted = listing[listing.index("Deleted Jobs") :]
     assert name in deleted and "#e2e" in deleted
     assert storage_keys(f"jobs/{job_id}/") == []

@@ -1,10 +1,11 @@
 {% extends "phylobot/base.html" %}
 {% block title %}Tree · {{ job.name|default:"Job" }} · PhyloBot{% endblock %}
 {% block content %}
-{% load static %}<script src="{% static 'phylobot/ancestors.js' %}" defer></script><script src="{% static 'phylobot/plots.js' %}" defer></script><script src="{% static 'phylobot/tree.js' %}" defer></script><script src="{% static 'phylobot/path_pick.js' %}" defer></script><script src="{% static 'phylobot/fold.js' %}" defer></script><script src="{% static 'phylobot/tree_overview.js' %}" defer></script>
+{% load static %}<script src="{% static 'phylobot/ancestors.js' %}" defer></script><script src="{% static 'phylobot/plots.js' %}" defer></script><script src="{% static 'phylobot/tree.js' %}" defer></script><script src="{% static 'phylobot/path_pick.js' %}" defer></script><script src="{% static 'phylobot/tree_select.js' %}" defer></script><script src="{% static 'phylobot/fold.js' %}" defer></script><script src="{% static 'phylobot/tree_overview.js' %}" defer></script><script src="{% static 'phylobot/viewer_busy.js' %}" defer></script>
 <p class="hint"><a href="{% url 'job_detail' job.id %}">← {{ job.name|default:"Job" }}</a></p>
 <h1>Tree Viewer</h1>
-{% include "phylobot/_tree_viewer.html" %}
+{% include "phylobot/_viewer_busy.html" with busy_form="tree-viewer" busy_loading="Loading the tree…" busy_updating="Updating the tree…" %}
+{% if loading_url %}{% include "phylobot/_viewer_first_load.html" %}{% else %}{% include "phylobot/_tree_viewer.html" %}{% endif %}
 {# The branch-site panel's button (inside the viewer's GET form) submits this form. #}
 <form id="branch-site-form" method="post" action="{% url 'branch_site_submit' job.id %}">{% csrf_token %}</form>
 {# Naming an ancestor from its popover (tree.js fills the fields, from the popover). #}
@@ -20,4 +21,7 @@
 </form>
 {# Likewise "Add to library" (_library_add.html): one form per button. #}
 <form id="library-add-node" method="post" action="{% url 'library_add' job.id %}">{% csrf_token %}</form>
+{# "Select Ancestors" (tree_select.js fills these with the picks and the bar's library). #}
+<form id="library-add-selected" method="post" action="{% url 'library_add' job.id %}">{% csrf_token %}</form>
+<form id="library-add-best" method="post" action="{% url 'library_add_best' job.id %}">{% csrf_token %}</form>
 {% endblock %}

@@ -182,7 +182,10 @@ def test_branch_site_job_shows_its_codon_alignment(
     page = client.get(f"/jobs/{job.id}/alignment/?tracks_set=1&track=branch_site").content.decode()
     d = data(page)
     assert d["codon"] and d["amino"] == ["MK", "MK"]
-    assert d["tracks"][0]["series"] == [{"label": "Node3 (clade)", "values": [0.0, 0.9]}]
+    assert d["tracks"][0]["series"] == [
+        {"label": "Node3, clade", "values": [0.0, 0.9], "dashed": False, "rows": []}
+    ]
+    assert d["tracks"][0]["guides"] == [0.95]
     assert d["ancestorViewer"] == "" and "click a column" not in page
     # the parent job's viewer layers its tests (here: one, for this aligner)
     parent_prefix = f"jobs/{parent.id}/results/"
@@ -193,6 +196,78 @@ def test_branch_site_job_shows_its_codon_alignment(
     d = data(client.get(f"/jobs/{parent.id}/alignment/?add_track=branch_site",
                         follow=True).content.decode())  # fmt: skip
     assert d["tracks"][-1]["series"][0]["values"] == [0.0, 0.9]
+
+
+def test_site_model_tracks_and_named_foregrounds(client: Client, fake_storage: FakeStorage) -> None:
+    """codeml's site models as tracks (every column from sites.tsv; only beb.tsv's sites
+    for older jobs), and the branch-site tests named by foreground and tree, dashed where
+    not significant, each with the sequences of its foreground."""
+    parent = finished({"seqtype": "codon"})
+    prefix = f"jobs/{parent.id}/results/"
+    combo = {"key": "mafft/iqtree/modelfinder_codon", "aligner": "mafft", "tree": "iqtree",
+             "model": "modelfinder_codon", "tree_label": "IQ-TREE",
+             "model_label": "ModelFinder (codon)"}  # fmt: skip
+    files = {
+        "summary.json": json.dumps(
+            {
+                "alignments": [{"key": "mafft", "label": "MAFFT", "path": "mafft/alignment.fasta"}],
+                "combinations": [combo],
+            }
+        ),  # fmt: skip
+        "mafft/alignment.fasta": ">a\nMKL\n>b\nMKL\n>c\nMRL\n",
+        "mafft/alignment.cds.fasta": ">a\nATGAAACTT\n>b\nATGAAGCTT\n>c\nATGAGACTT\n",
+        f"{combo['key']}/tree.nwk": "((a,b)Node2,c)Node1;",
+        f"{combo['key']}/codeml/codeml.tsv": "model\tlog_likelihood\n",
+        f"{combo['key']}/codeml/sites.tsv": "model\tsite\tresidue\tmethod\tmean_omega\tp_positive\n"
+        "M2a\t1\tM\tBEB\t0.1\t0.01\nM2a\t2\tK\tBEB\t3.2\t0.97\nM2a\t3\tL\tBEB\t0.5\t0.1\n"
+        "M3\t1\tM\tNEB\t0.2\t0.0\nM3\t2\tK\tNEB\t3.0\t0.99\nM3\t3\tL\tNEB\t0.4\t0.0\n"
+        "M8\t1\tM\tBEB\t0.12\t0.02\nM8\t2\tK\tBEB\t3.1\t0.98\nM8\t3\tL\tBEB\t0.6\t0.2\n",
+    }
+    for name, text in files.items():
+        fake_storage.objects[prefix + name] = text.encode()
+
+    def tracks(*keys: str) -> list[dict[str, Any]]:
+        query = "&".join(f"track={k}" for k in keys)
+        page = client.get(f"/jobs/{parent.id}/alignment/?aligner=mafft&tracks_set=1&{query}")
+        found: list[dict[str, Any]] = data(page.content.decode())["tracks"]
+        return found
+
+    positive, omega = tracks("codeml_positive", "codeml_omega")
+    assert [s["label"] for s in positive["series"]] == ["M2a", "M8"]  # the BEB models
+    assert positive["series"][1]["values"] == [0.02, 0.98, 0.2] and positive["guides"] == [0.95]
+    assert [s["label"] for s in omega["series"]] == ["M8"] and omega["guides"] == [1.0]
+    assert omega["series"][0]["values"] == [0.12, 3.1, 0.6]
+    # A job from before sites.tsv: beb.tsv's sites only (above 0.5), the rest at 0.
+    del fake_storage.objects[prefix + f"{combo['key']}/codeml/sites.tsv"]
+    fake_storage.objects[prefix + f"{combo['key']}/codeml/beb.tsv"] = (
+        b"model\tsite\tresidue\tp_positive\tmean_omega\tse\nM8\t2\tK\t0.980\t3.1\t0.3\n"
+    )
+    [positive] = tracks("codeml_positive", "codeml_omega")  # no mean dN/dS without sites.tsv
+    assert positive["series"] == [{"label": "M8 (sites above 0.5)", "values": [0.0, 0.98, 0.0],
+                                   "dashed": False, "rows": []}]  # fmt: skip
+
+    # Two branch-site tests from the tree viewer: one significant, one not.
+    def test_job(node: str, p: str) -> None:
+        of = {"job": str(parent.id), "aligner": "mafft", "node": node, "scope": "clade",
+              "combination": combo["key"]}  # fmt: skip
+        job = finished({"branch_site": True, "genetic_code": 1, "branch_site_of": of})
+        out = f"jobs/{job.id}/results/branch_site/"
+        fake_storage.objects[out + "sites.tsv"] = (
+            b"site\tresidue\tp0\tp1\tp2a\tp2b\tp_positive\n1\tM\t1\t0\t0\t0\t0.0\n"
+            b"2\tK\t0\t0\t.5\t.4\t0.9\n3\tL\t1\t0\t0\t0\t0.1\n"
+        )
+        fake_storage.objects[out + "test.tsv"] = (
+            f"statistic\tdf\tp_value\tp_mixture\n4.0\t1\t{p}\t0.02\n".encode()
+        )
+
+    test_job("Node2", "0.04")
+    test_job("Node1", "0.6")
+    [branch_site] = tracks("branch_site")
+    first, second = branch_site["series"]
+    assert first["label"] == "Node2, clade · IQ-TREE · ModelFinder (codon)"
+    assert first["rows"] == ["a", "b"] and not first["dashed"]
+    assert second["label"].startswith("n.s. · Node1, clade") and second["dashed"]
+    assert second["rows"] == ["a", "b", "c"]
 
 
 def test_site_rate_and_likelihood_tracks(client: Client, fake_storage: FakeStorage) -> None:

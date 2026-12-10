@@ -1,0 +1,36 @@
+SUBSTITUTION PROCESS
+--------------------
+
+Mixture model of substitution: MIX{LG+FC20pi1,LG+FC20pi2,LG+FC20pi3,LG+FC20pi4,LG+FC20pi5,LG+FC20pi6,LG+FC20pi7,LG+FC20pi8,LG+FC20pi9,LG+FC20pi10,LG+FC20pi11,LG+FC20pi12,LG+FC20pi13,LG+FC20pi14,LG+FC20pi15,LG+FC20pi16,LG+FC20pi17,LG+FC20pi18,LG+FC20pi19,LG+FC20pi20}+G4
+
+  No  Component      Rate    Weight   Parameters
+   1  LG+FC20pi1    1.0000   0.0375   LG+FC20pi1
+   2  LG+FC20pi2    1.0000   0.0047   LG+FC20pi2
+   3  LG+FC20pi3    1.0000   0.0233   LG+FC20pi3
+   4  LG+FC20pi4    1.0000   0.0236   LG+FC20pi4
+   5  LG+FC20pi5    1.0000   0.0066   LG+FC20pi5
+   6  LG+FC20pi6    1.0000   0.0507   LG+FC20pi6
+   7  LG+FC20pi7    1.0000   0.0162   LG+FC20pi7
+   8  LG+FC20pi8    1.0000   0.1719   LG+FC20pi8
+   9  LG+FC20pi9    1.0000   0.0692   LG+FC20pi9
+  10  LG+FC20pi10   1.0000   0.0069   LG+FC20pi10
+  11  LG+FC20pi11   1.0000   0.0696   LG+FC20pi11
+  12  LG+FC20pi12   1.0000   0.0485   LG+FC20pi12
+  13  LG+FC20pi13   1.0000   0.0507   LG+FC20pi13
+  14  LG+FC20pi14   1.0000   0.0000   LG+FC20pi14
+  15  LG+FC20pi15   1.0000   0.0580   LG+FC20pi15
+  16  LG+FC20pi16   1.0000   0.1203   LG+FC20pi16
+  17  LG+FC20pi17   1.0000   0.1275   LG+FC20pi17
+  18  LG+FC20pi18   1.0000   0.1109   LG+FC20pi18
+  19  LG+FC20pi19   1.0000   0.0000   LG+FC20pi19
+  20  LG+FC20pi20   1.0000   0.0038   LG+FC20pi20
+
+Model of rate heterogeneity: Gamma with 4 categories
+Gamma shape alpha: 0.4764
+
+ Category  Relative_rate  Proportion
+  1         0.0291         0.2500
+  2         0.2363         0.2500
+  3         0.8023         0.2500
+  4         2.9323         0.2500
+Relative rates are computed as MEAN of the portion of the Gamma distribution falling in the category.

@@ -16,11 +16,11 @@
       <tr class="{% if r.choice %}choice-{{ r.choice }}{% endif %}{% if not r.selected %} unselected{% endif %}">
         <td><input type="checkbox" class="pick" data-id="{{ r.hit.id }}" data-default="{{ r.default|yesno:'1,0' }}"
                    aria-label="Use {{ r.hit.id }}"{% if r.selected %} checked{% endif %}></td>
-        <td class="num">{{ r.rank }}</td><td>{{ r.hit.name }}</td><td>{{ r.hit.taxon }}</td>
+        <td class="num">{% if r.added %}—{% else %}{{ r.rank }}{% endif %}</td><td>{{ r.hit.name }}</td><td>{{ r.hit.taxon }}</td>
         <td class="num">{{ r.hit.coverage|floatformat:0 }}%</td><td class="num">{{ r.hit.identity|floatformat:0 }}%</td>
-        <td class="num">{{ r.hit.evalue|stringformat:".1e" }}</td><td class="num">{{ r.hit.length }}</td>
-        <td><a href="{{ r.link }}" rel="noopener noreferrer" target="_blank">{{ r.hit.id }}</a></td>
-        <td>{% if r.is_query %}<span class="tag query" title="The query sequence; kept despite the identity filter, since the reconstruction needs it. Untick to leave it out.">query</span>
+        <td class="num">{% if r.added %}—{% else %}{{ r.hit.evalue|stringformat:".1e" }}{% endif %}</td><td class="num">{{ r.hit.length }}</td>
+        <td>{% if r.link %}<a href="{{ r.link }}" rel="noopener noreferrer" target="_blank">{{ r.hit.id }}</a>{% else %}{{ r.hit.id }}{% endif %}</td>
+        <td>{% if r.is_query %}<span class="tag query" title="{% if r.added %}The query sequence. The search did not return it (a clustered database keeps one representative per cluster), so it is added here{% else %}The query sequence; kept despite the identity filter{% endif %}, since the reconstruction needs it. Untick to leave it out.">query</span>{% if r.added %}<span class="hint">added: not among the search's hits</span>{% endif %}
           {% elif r.choice == "included" %}<span class="tag included">included by you</span>
           {% elif r.choice == "excluded" %}<span class="tag excluded">excluded by you</span>{% endif %}
           {% if r.reason %}<span class="hint">{{ r.reason }}</span>{% endif %}
